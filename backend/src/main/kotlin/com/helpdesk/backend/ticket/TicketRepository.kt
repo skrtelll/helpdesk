@@ -43,4 +43,20 @@ interface TicketRepository : JpaRepository<Ticket, UUID>, JpaSpecificationExecut
         @Param("version") version: Long,
         @Param("now") now: Instant,
     ): Int
+
+    fun countByStatusIn(statuses: Collection<TicketStatus>): Long
+    fun countByPriorityAndStatusIn(priority: Priority, statuses: Collection<TicketStatus>): Long
+    fun countByCreatedAtGreaterThanEqual(since: Instant): Long
+    fun countByResolvedAtGreaterThanEqual(since: Instant): Long
+
+@Query(
+    value = """
+        select avg(extract(epoch from (resolved_at - created_at)) /
+60.0)::float8
+        from tickets
+        where relosved_at is not null
+    """,
+    nativeQuery = true,
+)
+fun avarageResolutionMinutes(): Double?
 }
