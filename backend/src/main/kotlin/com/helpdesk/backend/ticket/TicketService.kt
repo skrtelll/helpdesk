@@ -13,7 +13,7 @@ import com.helpdesk.backend.history.HistoryResponse
 import com.helpdesk.backend.history.TicketEventType
 import com.helpdesk.backend.history.TicketHistoryRecorder
 import com.helpdesk.backend.history.TicketHistoryRepository
-import com.helpdesk.backend.history.toResponse
+import com.helpdesk.backend.history.toResponse as toHistoryResponse
 import com.helpdesk.backend.user.Role
 import com.helpdesk.backend.user.User
 import com.helpdesk.backend.user.UserRepository
@@ -62,10 +62,15 @@ class TicketService(
         status: TicketStatus?,
         priority: Priority?,
         category: String?,
+        assigneeId: UUID?,
+        search: String?,
         pageable: Pageable,
     ): PageResponse<TicketSummary> {
         SortWhitelist.validate(pageable, TICKET_SORT_FIELDS)
-        val spec = buildSpec(current, status, priority, category)
+        if (assigneeId != null && !current.role.isStaff()) {
+            throw UnprocessableException("VALIDATION_FAILED", "Фильтр assigneeId доступен только сотрудникам")
+        }
+        val spec = buildSpec(current, status, priority, category, assigneeId, search)
         return PageResponse.of(tickets.findAll(spec, pageable).map { it.toSummary() })
     }
 
@@ -81,7 +86,7 @@ class TicketService(
                 event.eventType == TicketEventType.COMMENT_ADDED &&
                         event.newValue?.let { it in hiddenCommentIds } == true
             }
-            .map { it.toResponse() }
+            .map { it.toHistoryResponse() }
     }
 
     // ---- take / assign / переходы ----
@@ -280,14 +285,26 @@ class TicketService(
         status: TicketStatus?,
         priority: Priority?,
         category: String?,
+        assigneeId: UUID?,
+        search: String?,
     ): Specification<Ticket> = Specification { root, _, cb ->
         val predicates = mutableListOf<Predicate>()
+
         if (!current.role.isStaff()) {
             predicates += cb.equal(root.get<User>("author").get<UUID>("id"), current.id)
         }
         status?.let { predicates += cb.equal(root.get<TicketStatus>("status"), it) }
         priority?.let { predicates += cb.equal(root.get<Priority>("priority"), it) }
         category?.let { predicates += cb.equal(root.get<Category>("category").get<String>("code"), it) }
+        assigneeId?.let { predicates += cb.equal(root.get<User>("assignee").get<UUID>("id"), it) }
+        search?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            val pattern = "%${it.lowercase()}%"
+            predicates += cb.or(
+                cb.like(cb.lower(root.get<String>("number")), pattern),
+                cb.like(cb.lower(root.get<String>("title")), pattern),
+            )
+        }
+
         cb.and(*predicates.toTypedArray())
     }
 }

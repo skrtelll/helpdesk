@@ -36,9 +36,11 @@ class TicketController(
         @RequestParam(required = false) status: TicketStatus?,
         @RequestParam(required = false) priority: Priority?,
         @RequestParam(required = false) category: String?,
+        @RequestParam(required = false) assigneeId: UUID?,
+        @RequestParam(required = false) search: String?,
         @PageableDefault(size = 20, sort = ["createdAt"], direction = Sort.Direction.DESC) pageable: Pageable,
     ): PageResponse<TicketSummary> =
-        tickets.list(current.require(), status, priority, category, pageable)
+        tickets.list(current.require(), status, priority, category, assigneeId, search, pageable)
 
     @GetMapping("/{id}")
     fun get(@PathVariable id: UUID): TicketResponse =
