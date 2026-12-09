@@ -75,6 +75,17 @@ class GlobalExceptionHandler {
         return build(500, "INTERNAL_ERROR", "Внутренняя ошибка сервера", req)
     }
 
+    @ExceptionHandler(
+        org.springframework.dao.DataAccessResourceFailureException:: class,
+        org.springframework.jdbc.CannotGetJdbcConnectionException::class,
+        org.springframework.dao.QueryTimeoutException::class,
+    )
+    fun dependencyUnavailable(ex: Exception, req: HttpServletRequest):
+            ResponseEntity<ApiError>{
+        log.warn("Dependency unavailable in ${req.requestURI}: ${ex.message}")
+        return build(503, "service_UNAVAILABLE", "Сервис временно недоступен, повторите позже", req)
+    }
+
     private fun build(
         status: Int,
         code: String,

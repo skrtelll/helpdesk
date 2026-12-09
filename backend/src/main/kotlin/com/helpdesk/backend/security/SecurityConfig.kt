@@ -38,6 +38,7 @@ class SecurityConfig(
             ).permitAll()
             auth.requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
             auth.requestMatchers("/api/v1/support/**").hasAnyRole("SUPPORT", "ADMIN")
+            auth.requestMatchers("/api/v1/statistics/**").hasAnyRole("SUPPORT", "ADMIN")
             auth.anyRequest().authenticated()
         }
         .exceptionHandling {
