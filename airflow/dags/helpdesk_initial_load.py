@@ -1,5 +1,7 @@
+import logging
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from airflow.sdk import DAG, get_current_context, task
@@ -43,6 +45,22 @@ def date_key(day):
     return day.year * 10000 + day.month * 100 + day.day if day else None
 
 
+def load_dates(target, calendar):
+    target.executemany("""
+        INSERT INTO analytics.dim_date (
+            date_id, full_date, day_of_month, day_of_week, day_name,
+            week_of_year, month_number, month_name, quarter, year, is_weekend
+        )
+        SELECT %s, day, EXTRACT(DAY FROM day), EXTRACT(ISODOW FROM day),
+               to_char(day, 'FMDay'), EXTRACT(WEEK FROM day),
+               EXTRACT(MONTH FROM day), to_char(day, 'FMMonth'),
+               EXTRACT(QUARTER FROM day), EXTRACT(YEAR FROM day),
+               EXTRACT(ISODOW FROM day) IN (6, 7)
+        FROM (SELECT %s::date AS day) AS calendar
+        ON CONFLICT (date_id) DO NOTHING
+    """, [(date_key(day), day) for day in sorted(calendar)])
+
+
 def load_tickets(source, target, window):
     extract(source, """
         SELECT id::text, author_id::text, assignee_id::text, category_id::text,
@@ -64,19 +82,7 @@ def load_tickets(source, target, window):
                 priority, status, duration, created, updated, resolved, closed,
             ))
 
-        target.executemany("""
-            INSERT INTO analytics.dim_date (
-                date_id, full_date, day_of_month, day_of_week, day_name,
-                week_of_year, month_number, month_name, quarter, year, is_weekend
-            )
-            SELECT %s, day, EXTRACT(DAY FROM day), EXTRACT(ISODOW FROM day),
-                   to_char(day, 'FMDay'), EXTRACT(WEEK FROM day),
-                   EXTRACT(MONTH FROM day), to_char(day, 'FMMonth'),
-                   EXTRACT(QUARTER FROM day), EXTRACT(YEAR FROM day),
-                   EXTRACT(ISODOW FROM day) IN (6, 7)
-            FROM (SELECT %s::date AS day) AS calendar
-            ON CONFLICT (date_id) DO NOTHING
-        """, [(date_key(day), day) for day in sorted(calendar)])
+        load_dates(target, calendar)
         upsert(
             target, "fact_tickets",
             "ticket_id, author_id, assignee_id, category_id, created_date_id, "
@@ -84,6 +90,80 @@ def load_tickets(source, target, window):
             "source_created_at, source_updated_at, resolved_at, closed_at",
             "ticket_id", facts,
         )
+
+
+def check_quality(target):
+    target.execute("""
+        SELECT count(*)
+        FROM analytics.fact_tickets t
+        LEFT JOIN analytics.dim_category c ON c.category_id = t.category_id
+        WHERE t.ticket_id IS NULL OR t.source_created_at IS NULL
+           OR c.category_id IS NULL
+           OR t.status IS NULL OR t.status NOT IN
+              ('NEW', 'IN_PROGRESS', 'WAITING_FOR_USER', 'RESOLVED', 'CLOSED', 'CANCELLED')
+           OR t.priority IS NULL OR t.priority NOT IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')
+           OR t.resolved_at < t.source_created_at
+           OR t.closed_at < t.source_created_at OR t.closed_at < t.resolved_at
+           OR t.resolution_time_seconds < 0
+           OR (t.resolved_at IS NULL) <> (t.resolution_time_seconds IS NULL)
+    """)
+    invalid = target.fetchone()[0]
+    target.execute("""
+        SELECT count(*) FROM (
+            SELECT ticket_id FROM analytics.fact_tickets
+            GROUP BY ticket_id HAVING count(*) > 1
+        ) duplicates
+    """)
+    duplicates = target.fetchone()[0]
+    if invalid or duplicates:
+        raise ValueError(f"Data Quality: некорректных заявок {invalid}, повторяющихся ID {duplicates}")
+
+
+    target.execute("""
+        SELECT count(*)
+        FROM analytics.fact_ticket_events e
+        JOIN analytics.fact_tickets t USING (ticket_id)
+        WHERE e.event_type = 'TICKET_RESOLVED'
+          AND e.created_at < t.source_created_at
+    """)
+    invalid_events = target.fetchone()[0]
+    if invalid_events:
+        raise ValueError(f"Data Quality: событий решения раньше создания: {invalid_events}")
+
+
+def refresh_metrics(source, target, day):
+    source.execute("""
+        SELECT (h.created_at AT TIME ZONE 'UTC')::date, u.id::text, count(*)
+        FROM public.ticket_history h
+        JOIN public.users u ON u.id = CASE WHEN h.new_value ~
+            '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            THEN h.new_value::uuid END
+        WHERE h.event_type = 'ASSIGNEE_CHANGED'
+        GROUP BY 1, 2
+    """)
+    assignments = source.fetchall()
+    target.execute("""
+        SELECT DISTINCT (created_at AT TIME ZONE 'UTC')::date
+        FROM analytics.fact_ticket_events
+        WHERE event_type = 'TICKET_RESOLVED'
+    """)
+    resolution_dates = {row[0] for row in target.fetchall()}
+    load_dates(target, {day, *resolution_dates, *(row[0] for row in assignments)})
+    target.execute("""
+        CREATE TEMP TABLE helpdesk_assignments (
+            date date NOT NULL, agent uuid NOT NULL, total bigint NOT NULL,
+            PRIMARY KEY (date, agent)
+        ) ON COMMIT DROP
+    """)
+    if assignments:
+        target.executemany(
+            "INSERT INTO helpdesk_assignments (date, agent, total) VALUES (%s, %s, %s)",
+            assignments,
+        )
+    sql = Path(__file__).with_name("sql").joinpath("helpdesk_metrics.sql").read_text(encoding="utf-8")
+    for statement in sql.strip().rstrip(";").split(";"):
+        target.execute(statement, {"day": day})
+
 
 
 with DAG(
@@ -151,6 +231,9 @@ with DAG(
                     "fact_ticket_events", "event_id, ticket_id, changed_by, event_type, field_name, created_at",
                     "event_id", window, timestamp_column="created_at",
                 )
+                check_quality(target)
+                refresh_metrics(source, target, upper.astimezone(timezone.utc).date())
+                logging.getLogger(__name__).info("Проверки качества и расчёт витрин завершены")
                 target.execute(
                     """
                     INSERT INTO analytics.etl_watermark (pipeline, loaded_through)
