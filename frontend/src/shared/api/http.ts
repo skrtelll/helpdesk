@@ -1,7 +1,7 @@
 import { clearTokens, getTokens, saveTokens, type Tokens } from "./tokens";
 
-// Запросы идут на тот же origin: Next.js проксирует /api/v1/* на backend (см. next.config.mjs), CORS не нужен.
-const BASE = (process.env.NEXT_PUBLIC_API_URL || "/api/v1").replace(/\/$/, "");
+// Запросы на backend маршрутизирует nginx на уровне инфраструктуры; frontend от адреса backend не зависит.
+const BASE = "/api/v1";
 
 export class ApiError extends Error {
   status: number; // 0 — нет связи с сервером

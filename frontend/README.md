@@ -38,7 +38,7 @@ HelpDesk — внутренний веб-сервис технической п�
 
 ## API
 
-Браузер ходит на `/api/v1/*` своего же origin, а Next.js проксирует запросы на backend (`rewrites` в `next.config.mjs`), поэтому CORS на backend настраивать не нужно. Адрес backend — переменная `BACKEND_URL` в `frontend/.env.local` (по умолчанию `http://localhost:8080`), пример — `.env.local.example`.
+Все запросы идут на относительный путь `/api/v1/*` (`BASE` в `src/shared/api/http.ts`). Маршрутизацию запросов на backend выполняет nginx на уровне инфраструктуры (на проде и локально через compose), поэтому frontend не знает адрес backend и в нём нет прокси Next.js, переменных окружения для адреса и CORS-настроек.
 
 Контракт — `docs/HelpDesk_System_API_Documentation.md` (v1.2). Что сделано и как проверено — в [SPRINT_REPORT.md](SPRINT_REPORT.md).
 
@@ -87,11 +87,10 @@ npm run typecheck
 
 ## Запуск вместе с backend
 
-1. PostgreSQL с базой `helpdesk` (пользователь `helpdesk`, пароль `helpdesk123`, порт 5432), например: `docker run -d --name helpdesk-db -p 5432:5432 -e POSTGRES_DB=helpdesk -e POSTGRES_USER=helpdesk -e POSTGRES_PASSWORD=helpdesk123 postgres:16-alpine`. Схему и категории создаст Flyway при старте backend.
-2. Backend (JDK 21), из папки с `gradlew`: `./gradlew bootRun` (Windows: `.\gradlew.bat bootRun`). Проверка: `http://localhost:8080/health`.
-3. Frontend: `cp .env.local.example .env.local`, затем `npm install` и `npm run dev`. Откройте `http://localhost:3000`, зарегистрируйтесь на `/register` и войдите.
-4. Роль SUPPORT или ADMIN выдаётся в БД: `UPDATE users SET role = 'SUPPORT' WHERE email = '...';`, затем нужно войти заново. Без неё «Очередь» и «Взять» недоступны.
+Запросы `/api/v1/*` должен принимать nginx и передавать backend, поэтому всё запускается через compose, где настроен nginx. Отдельный `npm run dev` без nginx на `/api/v1` ответит 404.
 
-## Docker
+1. Поднимите окружение (PostgreSQL, backend, nginx, frontend) вашим compose-файлом.
+2. Откройте адрес nginx, зарегистрируйтесь на `/register` и войдите.
+3. Роль SUPPORT или ADMIN выдаётся в БД: `UPDATE users SET role = 'SUPPORT' WHERE email = '...';`, затем нужно войти заново. Без неё «Очередь» и «Взять» недоступны.
 
-Запросы `/api/v1/*` проксирует Next.js, адрес backend вшивается в образ при сборке: `docker build --build-arg BACKEND_URL=http://backend:8080 -t helpdesk-frontend ./frontend` (адрес должен быть доступен из контейнера frontend, не `localhost`). Без `BACKEND_URL` production-сборка завершится ошибкой. Подробности и проверка через публичный URL — в [SPRINT_REPORT.md](SPRINT_REPORT.md).
+Образ frontend собирается без параметров: `docker build -t helpdesk-frontend ./frontend`.
