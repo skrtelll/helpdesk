@@ -1,4 +1,4 @@
-import { DEV_USER_ID, clearTokens, getTokens, saveTokens, type Tokens } from "./tokens";
+import { clearTokens, getTokens, saveTokens, type Tokens } from "./tokens";
 
 // Запросы идут на тот же origin: Next.js проксирует /api/v1/* на backend (см. next.config.mjs), CORS не нужен.
 const BASE = (process.env.NEXT_PUBLIC_API_URL || "/api/v1").replace(/\/$/, "");
@@ -70,25 +70,36 @@ async function rawFetch(url: string, init: RequestInit): Promise<Response> {
   }
 }
 
-let refreshing: Promise<boolean> | null = null;
+type RefreshResult = "ok" | "rejected" | "unavailable";
 
-/** Обновляет пару токенов (refresh ротируется). Параллельные вызовы делят один запрос. */
-async function refreshTokens(): Promise<boolean> {
+/** Ответы, которыми backend явно отклоняет refresh token (недействителен, отозван, пользователь отключён). */
+const REFRESH_REJECTED_STATUSES = new Set([400, 401, 403, 422]);
+
+let refreshing: Promise<RefreshResult> | null = null;
+
+/**
+ * Обновляет пару токенов (refresh ротируется). Параллельные вызовы делят один запрос.
+ * "rejected" — backend явно отклонил токен: сессия закончена.
+ * "unavailable" — сетевая ошибка, 5xx и т. п.: токены не трогаем, пользователь может повторить действие.
+ */
+async function refreshTokens(): Promise<RefreshResult> {
   const current = getTokens();
-  if (!current) return false;
+  if (!current) return "rejected";
   if (!refreshing) {
-    refreshing = (async () => {
+    refreshing = (async (): Promise<RefreshResult> => {
       try {
         const res = await rawFetch(`${BASE}/auth/refresh`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
           body: JSON.stringify({ refreshToken: current.refreshToken }),
         });
-        if (!res.ok) return false;
-        saveTokens((await res.json()) as Tokens);
-        return true;
+        if (res.ok) {
+          saveTokens((await res.json()) as Tokens);
+          return "ok";
+        }
+        return REFRESH_REJECTED_STATUSES.has(res.status) ? "rejected" : "unavailable";
       } catch {
-        return false;
+        return "unavailable"; // нет связи, обрыв ответа
       } finally {
         refreshing = null;
       }
@@ -100,10 +111,7 @@ async function refreshTokens(): Promise<boolean> {
 async function send<T>(method: string, path: string, opts: Options, canRetry: boolean): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   const tokens = getTokens();
-  if (opts.auth !== false) {
-    if (tokens) headers.Authorization = `Bearer ${tokens.accessToken}`;
-    else if (DEV_USER_ID) headers["X-User-Id"] = DEV_USER_ID;
-  }
+  if (opts.auth !== false && tokens) headers.Authorization = `Bearer ${tokens.accessToken}`;
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
 
   const res = await rawFetch(buildUrl(path, opts.params), {
@@ -113,7 +121,14 @@ async function send<T>(method: string, path: string, opts: Options, canRetry: bo
   });
 
   if (res.status === 401 && opts.auth !== false && tokens) {
-    if (canRetry && (await refreshTokens())) return send<T>(method, path, opts, false);
+    if (canRetry) {
+      const refreshed = await refreshTokens();
+      if (refreshed === "ok") return send<T>(method, path, opts, false);
+      if (refreshed === "unavailable") {
+        // Сессию сохраняем: пользователь повторит действие, когда связь или сервер восстановятся
+        throw new ApiError(0, "SESSION_REFRESH_FAILED", "Не удалось обновить сессию из-за проблем со связью или сервера. Повторите действие");
+      }
+    }
     clearTokens();
     onUnauthorized();
   }
