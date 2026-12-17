@@ -13,8 +13,7 @@ class OpenApiConfig {
 
     @Bean
     fun openApi(): OpenAPI = OpenAPI()
-        .info(Info().title("HelpDesk API").version("v1"))
-        // Описываем схему: HTTP-авторизация, тип bearer, токен в формате JWT
+        .info(Info().title("HelpDesk Docs").version("v1"))
         .components(
             Components().addSecuritySchemes(
                 "bearerAuth",
@@ -24,6 +23,5 @@ class OpenApiConfig {
                     .bearerFormat("JWT"),
             )
         )
-        // Применяем схему ко всем эндпоинтам: появится замок и кнопка Authorize
         .addSecurityItem(SecurityRequirement().addList("bearerAuth"))
 }
