@@ -51,7 +51,7 @@ export function Protected({ roles, children }: { roles?: UserRole[]; children: R
     <>
       <header style={{ display: "flex", alignItems: "center", gap: 16, padding: "0 16px", background: "#fff", borderBottom: "1px solid #e5e7eb" }}>
         <strong>HelpDesk</strong>
-        <Menu mode="horizontal" selectedKeys={[pathname]} items={items} style={{ flex: 1, borderBottom: "none" }} />
+        <Menu mode="horizontal" selectedKeys={pathname ? [pathname] : []} items={items} style={{ flex: 1, borderBottom: "none" }} />
         <span>{user.displayName} <span style={{ color: "#667085" }}>· {ROLE_LABEL[user.role]}</span></span>
         <Button size="small" onClick={onLogout}>Выйти</Button>
       </header>

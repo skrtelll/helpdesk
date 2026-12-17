@@ -66,10 +66,10 @@ function TicketDetailContent({ id }: { id: string }) {
 }
 
 export function TicketDetailPage() {
-  const { id } = useParams<{ id: string }>();
+  const id = useParams<{ id: string }>()?.id;
   return (
     <Protected>
-      <TicketDetailContent id={id} />
+      {id ? <TicketDetailContent id={id} /> : <PageContainer><LoadingState /></PageContainer>}
     </Protected>
   );
 }
