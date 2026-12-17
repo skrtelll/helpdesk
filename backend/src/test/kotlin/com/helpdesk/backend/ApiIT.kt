@@ -111,19 +111,21 @@ class ApiIT {
     }
 
     @Test
-    fun pageSizeIsCappedAt100() {
+    fun pageSizeAboveLimitGives422() {
         val u = newUser()
         mvc.perform(get("/api/v1/tickets?size=101").header("Authorization", bearer(u)))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.size").value(100))
+            .andExpect(status().isUnprocessableEntity())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+            .andExpect(jsonPath("$.fieldErrors[0].field").value("size"))
     }
 
     @Test
-    fun unknownSortFieldIsRejected() {
+    fun unknownSortFieldGives422WithField() {
         val u = newUser()
         mvc.perform(get("/api/v1/tickets?sort=password").header("Authorization", bearer(u)))
-            .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.code").value("INVALID_SORT"))
+            .andExpect(status().isUnprocessableEntity())
+            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+            .andExpect(jsonPath("$.fieldErrors[0].field").value("sort"))
     }
 
     @Test
