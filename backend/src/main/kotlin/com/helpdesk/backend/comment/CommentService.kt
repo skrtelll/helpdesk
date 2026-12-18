@@ -6,7 +6,6 @@ import com.helpdesk.backend.common.NotFoundException
 import com.helpdesk.backend.common.PageResponse
 import com.helpdesk.backend.history.TicketEventType
 import com.helpdesk.backend.history.TicketHistoryRecorder
-import com.helpdesk.backend.ticket.Ticket
 import com.helpdesk.backend.ticket.TicketRepository
 import com.helpdesk.backend.ticket.TicketService
 import com.helpdesk.backend.ticket.canSee
@@ -28,7 +27,8 @@ class CommentService(
 
     @Transactional(readOnly = true)
     fun list(current: User, ticketId: UUID, pageable: Pageable): PageResponse<CommentResponse> {
-        visibleTicket(current, ticketId)
+        val ticket = tickets.findById(ticketId).orElseThrow { NotFoundException("Заявка не найдена") }
+        if (!canSee(current, ticket)) throw NotFoundException("Заявка не найдена")
         val sorted = PageRequest.of(pageable.pageNumber, pageable.pageSize, Sort.by("createdAt").ascending())
         val page = if (current.role.isStaff()) {
             comments.findByTicketId(ticketId, sorted)
@@ -40,10 +40,16 @@ class CommentService(
 
     @Transactional
     fun add(current: User, ticketId: UUID, req: CommentRequest): CommentResponse {
-        val ticket = visibleTicket(current, ticketId)
+        // Блокировка строки заявки до конца транзакции. Закрытие и смена статуса
+        // берут ту же блокировку, поэтому выполняются строго по очереди.
+        val ticket = tickets.findForUpdate(ticketId)
+            ?: throw NotFoundException("Заявка не найдена")
+        if (!canSee(current, ticket)) throw NotFoundException("Заявка не найдена")
+
         if (req.`internal` && !current.role.isStaff()) {
             throw ForbiddenException("INTERNAL_COMMENT_FORBIDDEN", "Внутренние комментарии доступны только сотрудникам")
         }
+        // Статус проверяем уже под блокировкой: до коммита его никто не изменит
         if (ticket.status.isTerminal()) {
             throw ConflictException("TICKET_TERMINAL", "Заявка в терминальном статусе: комментарии запрещены")
         }
@@ -54,18 +60,11 @@ class CommentService(
             this.text = req.text
             this.`internal` = req.`internal`
         })
-        // newValue = id комментария: по нему USER-история скрывает внутренние комментарии
         audit.record(ticket, current, TicketEventType.COMMENT_ADDED, newValue = saved.id.toString())
 
         val isPublicFromUser = !req.`internal` && !current.role.isStaff()
         if (isPublicFromUser) ticketService.resumeAfterUserReply(current, ticket)
 
         return saved.toResponse()
-    }
-
-    private fun visibleTicket(user: User, ticketId: UUID): Ticket {
-        val ticket = tickets.findById(ticketId).orElseThrow { NotFoundException("Заявка не найдена") }
-        if (!canSee(user, ticket)) throw NotFoundException("Заявка не найдена")
-        return ticket
     }
 }

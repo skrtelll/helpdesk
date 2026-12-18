@@ -4,11 +4,13 @@ import com.helpdesk.backend.category.Category
 import com.helpdesk.backend.category.CategoryRepository
 import com.helpdesk.backend.comment.CommentRepository
 import com.helpdesk.backend.common.ConflictException
+import com.helpdesk.backend.common.FieldViolation
 import com.helpdesk.backend.common.ForbiddenException
 import com.helpdesk.backend.common.NotFoundException
 import com.helpdesk.backend.common.PageResponse
 import com.helpdesk.backend.common.SortWhitelist
 import com.helpdesk.backend.common.UnprocessableException
+import com.helpdesk.backend.common.ValidationFailedException
 import com.helpdesk.backend.history.HistoryResponse
 import com.helpdesk.backend.history.TicketEventType
 import com.helpdesk.backend.history.TicketHistoryRecorder
@@ -68,7 +70,9 @@ class TicketService(
     ): PageResponse<TicketSummary> {
         SortWhitelist.validate(pageable, TICKET_SORT_FIELDS)
         if (assigneeId != null && !current.role.isStaff()) {
-            throw UnprocessableException("VALIDATION_FAILED", "Фильтр assigneeId доступен только сотрудникам")
+            throw ValidationFailedException(
+                listOf(FieldViolation("assigneeId", "доступен только сотрудникам")),
+            )
         }
         val spec = buildSpec(current, status, priority, category, assigneeId, search)
         return PageResponse.of(tickets.findAll(spec, pageable).map { it.toSummary() })
@@ -102,15 +106,17 @@ class TicketService(
             version = version,
             now = dbNow(),
         )
-        val ticket = loadOrNotFound(id) // после UPDATE контекст очищен, объект свежий
+        val ticket = loadOrNotFound(id)
         if (updated == 0) {
             when {
-                ticket.version != version ->
-                    throw ConflictException("VERSION_CONFLICT", "Заявка изменена, обновите данные")
                 ticket.assignee != null ->
                     throw ConflictException("ALREADY_ASSIGNED", "Заявка уже взята другим сотрудником")
-                else ->
+                ticket.status != TicketStatus.NEW ->
                     throw ConflictException("INVALID_STATUS_TRANSITION", "Заявку нельзя взять в статусе ${ticket.status}")
+                ticket.version != version ->
+                    throw ConflictException("VERSION_CONFLICT", "Заявка изменена, обновите данные")
+                else ->
+                    throw ConflictException("VERSION_CONFLICT", "Заявка изменена, обновите данные")
             }
         }
         audit.record(ticket, current, TicketEventType.ASSIGNEE_CHANGED, "assignee", null, current.id.toString())
@@ -121,7 +127,7 @@ class TicketService(
     @Transactional
     fun assign(current: User, id: UUID, req: AssignRequest): TicketResponse {
         requireAdmin(current)
-        val ticket = loadOrNotFound(id)
+        val ticket = loadForUpdate(id)
         ensureNotTerminal(ticket)
         checkVersion(ticket, req.version!!)
 
@@ -147,7 +153,7 @@ class TicketService(
     @Transactional
     fun changeStatus(current: User, id: UUID, req: ChangeStatusRequest): TicketResponse {
         requireStaff(current)
-        val ticket = loadOrNotFound(id)
+        val ticket = loadForUpdate(id)
         val target = req.status!!
         // SUPPORT не закрывает и не отменяет заявки (раздел 3.4)
         if (current.role == Role.SUPPORT && target.isTerminal()) {
@@ -162,24 +168,22 @@ class TicketService(
 
     @Transactional
     fun cancel(current: User, id: UUID, version: Long): TicketResponse {
-        val ticket = loadVisible(current, id)
+        val ticket = loadVisibleForUpdate(current, id)
         requireAuthorOrAdmin(current, ticket)
         ensureNotTerminal(ticket)
         checkVersion(ticket, version)
-        // Условие «только NEW без исполнителя» обеспечивает TicketStateMachine
         return applyTransition(current, ticket, TicketAction.CANCEL)
     }
 
     @Transactional
     fun close(current: User, id: UUID, version: Long): TicketResponse {
-        val ticket = loadVisible(current, id)
+        val ticket = loadVisibleForUpdate(current, id)
         requireAuthorOrAdmin(current, ticket)
         ensureNotTerminal(ticket)
         checkVersion(ticket, version)
         return applyTransition(current, ticket, TicketAction.CLOSE)
     }
 
-    /** Вызывается из CommentService: публичный комментарий USER в WAITING_FOR_USER → IN_PROGRESS (BR-013). */
     @Transactional
     fun resumeAfterUserReply(author: User, ticket: Ticket) {
         if (ticket.status == TicketStatus.WAITING_FOR_USER) {
@@ -192,7 +196,7 @@ class TicketService(
     @Transactional
     fun changePriority(current: User, id: UUID, req: ChangePriorityRequest): TicketResponse {
         requireStaff(current)
-        val ticket = loadOrNotFound(id)
+        val ticket = loadForUpdate(id)
         ensureNotTerminal(ticket)
         checkVersion(ticket, req.version!!)
 
@@ -208,7 +212,7 @@ class TicketService(
     @Transactional
     fun changeCategory(current: User, id: UUID, req: ChangeCategoryRequest): TicketResponse {
         requireStaff(current)
-        val ticket = loadOrNotFound(id)
+        val ticket = loadForUpdate(id)
         ensureNotTerminal(ticket)
         checkVersion(ticket, req.version!!)
 
@@ -226,7 +230,6 @@ class TicketService(
 
     // ---- внутренние помощники ----
 
-    /** Единая точка смены статуса: меняет заявку и пишет историю. */
     private fun applyTransition(actor: User, ticket: Ticket, action: TicketAction): TicketResponse {
         val from = ticket.status
         val to = ticket.transition(action, dbNow())
@@ -274,8 +277,17 @@ class TicketService(
     private fun loadOrNotFound(id: UUID): Ticket =
         tickets.findById(id).orElseThrow { NotFoundException("Заявка не найдена") }
 
+    private fun loadForUpdate(id: UUID): Ticket =
+        tickets.findForUpdate(id) ?: throw NotFoundException("Заявка не найдена")
+
     private fun loadVisible(user: User, id: UUID): Ticket {
         val ticket = loadOrNotFound(id)
+        if (!canSee(user, ticket)) throw NotFoundException("Заявка не найдена")
+        return ticket
+    }
+
+    private fun loadVisibleForUpdate(user: User, id: UUID): Ticket {
+        val ticket = loadForUpdate(id)
         if (!canSee(user, ticket)) throw NotFoundException("Заявка не найдена")
         return ticket
     }

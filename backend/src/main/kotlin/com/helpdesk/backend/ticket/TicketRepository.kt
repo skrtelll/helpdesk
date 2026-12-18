@@ -1,10 +1,10 @@
 package com.helpdesk.backend.ticket
 
 import com.helpdesk.backend.user.User
-import org.springframework.data.domain.Page
-import org.springframework.data.domain.Pageable
+import jakarta.persistence.LockModeType
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor
+import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
@@ -15,14 +15,14 @@ interface TicketRepository : JpaRepository<Ticket, UUID>, JpaSpecificationExecut
 
     fun findByNumber(number: String): Ticket?
 
-    /** Время БД: метки resolved_at / closed_at / cancelled_at не должны быть раньше created_at. */
-    @Query(value = "SELECT now()", nativeQuery = true)
+
+    @Query(value = "SELECT clock_timestamp()", nativeQuery = true)
     fun dbNow(): java.sql.Timestamp
 
-    /**
-     * Атомарный take: назначает исполнителя, только если заявка свободна, в NEW и версия совпадает.
-     * Возвращает число обновлённых строк: 0 означает конфликт.
-     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select t from Ticket t where t.id = :id")
+    fun findForUpdate(@Param("id") id: UUID): Ticket?
+
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query(
         """
@@ -46,7 +46,6 @@ interface TicketRepository : JpaRepository<Ticket, UUID>, JpaSpecificationExecut
         @Param("now") now: Instant,
     ): Int
 
-    // ---- статистика (спринт 5) ----
 
     fun countByStatusIn(statuses: Collection<TicketStatus>): Long
 
