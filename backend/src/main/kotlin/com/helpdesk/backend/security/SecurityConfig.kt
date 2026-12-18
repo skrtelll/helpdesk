@@ -30,7 +30,14 @@ class SecurityConfig(
         .formLogin { it.disable() }
         .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
         .authorizeHttpRequests { auth ->
-            auth.requestMatchers("/health", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
+            auth.requestMatchers(
+                "/health",
+                "/v3/api-docs/**",
+                "/swagger-ui/**",
+                "/swagger-ui.html",
+                "/docs",
+                "/docs/**",
+            ).permitAll()
             auth.requestMatchers(
                 "/api/v1/auth/register",
                 "/api/v1/auth/login",
