@@ -93,17 +93,19 @@ function isSameSession(a: Tokens | null, b: Tokens): boolean {
  * Параллельные вызовы одной сессии делят один запрос.
  * Перед сохранением ответа проверяет, что сессия не сменилась.
  */
-async function refreshTokens(): Promise<RefreshResult> {
-  const current = getTokens();
-  if (!current) return "superseded";
+async function refreshTokens(expectedSession: Tokens): Promise<RefreshResult> {
+  // Если сессия уже сменилась до начала refresh — не трогаем чужие токены.
+  if (!isSameSession(getTokens(), expectedSession)) {
+    return "superseded";
+  }
 
   // Не присоединяемся к refresh другой сессии: у неё другой refresh token.
-  if (refreshing && isSameSession(current, refreshing.session)) {
+  if (refreshing && isSameSession(expectedSession, refreshing.session)) {
     return refreshing.promise;
   }
 
   const operation: RefreshOperation = {
-    session: { ...current },
+    session: { ...expectedSession },
     promise: Promise.resolve("unavailable"),
   };
 
@@ -157,7 +159,7 @@ async function send<T>(method: string, path: string, opts: Options, canRetry: bo
 
   if (res.status === 401 && opts.auth !== false && tokens) {
     if (canRetry) {
-      const refreshed = await refreshTokens();
+      const refreshed = await refreshTokens(tokens);
 
       if (refreshed === "ok") return send<T>(method, path, opts, false);
 
