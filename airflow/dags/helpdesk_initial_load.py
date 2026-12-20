@@ -1,4 +1,5 @@
 import logging
+import os
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -92,7 +93,16 @@ def load_tickets(source, target, window):
         )
 
 
-def check_quality(target):
+def fact_counts(target):
+    target.execute("""
+        SELECT (SELECT count(*) FROM analytics.fact_tickets),
+               (SELECT count(*) FROM analytics.fact_ticket_comments),
+               (SELECT count(*) FROM analytics.fact_ticket_events)
+    """)
+    return target.fetchone()
+
+
+def check_quality(source, target, previous_counts):
     target.execute("""
         SELECT count(*)
         FROM analytics.fact_tickets t
@@ -130,6 +140,30 @@ def check_quality(target):
     if invalid_events:
         raise ValueError(f"Data Quality: событий решения раньше создания: {invalid_events}")
 
+    source.execute("""
+        SELECT (SELECT count(*) FROM public.tickets),
+               (SELECT count(*) FROM public.comments),
+               (SELECT count(*) FROM public.ticket_history)
+    """)
+    source_counts = source.fetchone()
+    target_counts = fact_counts(target)
+    tables = ("tickets", "comments", "ticket_history")
+    mismatches = [
+        f"{table}: источник={expected}, аналитика={actual}"
+        for table, expected, actual in zip(tables, source_counts, target_counts)
+        if expected != actual
+    ]
+    if mismatches:
+        raise ValueError("Data Quality: расхождение количества строк: " + ", ".join(mismatches))
+
+    if previous_counts is not None:
+        for table, previous, current in zip(tables, previous_counts, target_counts):
+            if previous >= 20 and abs(current - previous) * 2 >= previous:
+                logging.getLogger(__name__).warning(
+                    "Data Quality: резкое изменение объёма %s: %s → %s",
+                    table, previous, current,
+                )
+
 
 def refresh_metrics(source, target, day):
     source.execute("""
@@ -164,7 +198,7 @@ def refresh_metrics(source, target, day):
     for statement in sql.strip().rstrip(";").split(";"):
         target.execute(statement, {"day": day})
 
-
+dq_alert_email = os.getenv("HELPDESK_DQ_ALERT_EMAIL", "").strip()
 
 with DAG(
     dag_id="helpdesk_initial_load",
@@ -174,6 +208,7 @@ with DAG(
     start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
     catchup=False,
     max_active_runs=1,
+    default_args={"email": dq_alert_email or None, "email_on_failure": bool(dq_alert_email)},
     tags=["analytics"],
 ):
     @task
@@ -200,6 +235,7 @@ with DAG(
                 full_reload = (run.conf or {}).get("full_reload") is True
                 if previous and upper < previous[0]:
                     raise ValueError("Время источника раньше границы предыдущей загрузки")
+                previous_counts = fact_counts(target) if previous and not full_reload else None
                 lower = previous[0] - timedelta(days=1) if previous and not full_reload else None
                 window = lower
 
@@ -231,9 +267,8 @@ with DAG(
                     "fact_ticket_events", "event_id, ticket_id, changed_by, event_type, field_name, created_at",
                     "event_id", window, timestamp_column="created_at",
                 )
-                check_quality(target)
+                check_quality(source, target, previous_counts)
                 refresh_metrics(source, target, upper.astimezone(timezone.utc).date())
-                logging.getLogger(__name__).info("Проверки качества и расчёт витрин завершены")
                 target.execute(
                     """
                     INSERT INTO analytics.etl_watermark (pipeline, loaded_through)
@@ -244,5 +279,6 @@ with DAG(
                     ("helpdesk", upper),
                 )
             target_conn.commit()
+        logging.getLogger(__name__).info("Проверки качества, обновление витрин и watermark завершены")
 
     load_analytics()
