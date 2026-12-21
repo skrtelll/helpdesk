@@ -1,4 +1,5 @@
-import { clearTokens, getTokens, saveTokens, type Tokens } from "./tokens";
+import { isPage, type Page } from "./types";
+import { clearTokens, getSession, isTokens, rotateTokens, type Credentials, type Tokens } from "./tokens";
 
 // Запросы на backend маршрутизирует nginx на уровне инфраструктуры; frontend от адреса backend не зависит.
 const BASE = "/api/v1";
@@ -15,12 +16,6 @@ export class ApiError extends Error {
     this.code = code;
     this.fieldErrors = fieldErrors;
   }
-}
-
-let onUnauthorized: () => void = () => {};
-/** Вызывается, когда сессия окончательно недействительна (refresh не удался). */
-export function setUnauthorizedHandler(fn: () => void): void {
-  onUnauthorized = fn;
 }
 
 type Params = Record<string, string | number | boolean | undefined | null>;
@@ -70,133 +65,163 @@ async function rawFetch(url: string, init: RequestInit): Promise<Response> {
   }
 }
 
-type RefreshResult = "ok" | "rejected" | "unavailable" | "superseded";
+type RefreshResult =
+  | { kind: "ok"; tokens: Tokens }
+  | { kind: "rejected" | "unavailable" };
 
-/** Ответы, которыми backend явно отклоняет refresh token (недействителен, отозван, пользователь отключён). */
 const REFRESH_REJECTED_STATUSES = new Set([400, 401, 403, 422]);
+// Один refresh на сессию. Разные входы никогда не делят один запрос.
+const refreshing = new Map<Credentials, Promise<RefreshResult>>();
 
-interface RefreshOperation {
-  session: Tokens;
-  promise: Promise<RefreshResult>;
+async function exchange(tokens: Tokens): Promise<RefreshResult> {
+  try {
+    const res = await rawFetch(`${BASE}/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ refreshToken: tokens.refreshToken }),
+    });
+    if (!res.ok) return { kind: REFRESH_REJECTED_STATUSES.has(res.status) ? "rejected" : "unavailable" };
+    const next: unknown = await res.json();
+    return isTokens(next) ? { kind: "ok", tokens: next } : { kind: "unavailable" };
+  } catch {
+    return { kind: "unavailable" };
+  }
 }
 
-let refreshing: RefreshOperation | null = null;
-
-function isSameSession(a: Tokens | null, b: Tokens): boolean {
-  return a !== null &&
-    a.accessToken === b.accessToken &&
-    a.refreshToken === b.refreshToken;
+function refresh(session: Credentials): Promise<RefreshResult> {
+  const pending = refreshing.get(session);
+  if (pending) return pending;
+  const operation = exchange(session.tokens).then((result) => {
+    // Даже после logout возвращаем новую пару инициатору выхода для её отзыва,
+    // но никогда не восстанавливаем завершённую сессию.
+    if (result.kind === "ok") rotateTokens(session, result.tokens);
+    return result;
+  }).finally(() => { refreshing.delete(session); });
+  refreshing.set(session, operation);
+  return operation;
 }
 
-/**
- * Обновляет пару токенов (refresh ротируется).
- * Параллельные вызовы одной сессии делят один запрос.
- * Перед сохранением ответа проверяет, что сессия не сменилась.
- */
-async function refreshTokens(expectedSession: Tokens): Promise<RefreshResult> {
-  // Если сессия уже сменилась до начала refresh — не трогаем чужие токены.
-  if (!isSameSession(getTokens(), expectedSession)) {
-    return "superseded";
-  }
-
-  // Не присоединяемся к refresh другой сессии: у неё другой refresh token.
-  if (refreshing && isSameSession(expectedSession, refreshing.session)) {
-    return refreshing.promise;
-  }
-
-  const operation: RefreshOperation = {
-    session: { ...expectedSession },
-    promise: Promise.resolve("unavailable"),
-  };
-
-  operation.promise = (async (): Promise<RefreshResult> => {
-    try {
-      const res = await rawFetch(`${BASE}/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ refreshToken: operation.session.refreshToken }),
-      });
-
-      if (res.ok) {
-        const newTokens = (await res.json()) as Tokens;
-
-        // Пока выполнялся refresh, пользователь мог выйти или войти снова.
-        // В таком случае результат старой сессии нельзя записывать в localStorage.
-        if (!isSameSession(getTokens(), operation.session)) {
-          return "superseded";
-        }
-
-        saveTokens(newTokens);
-        return "ok";
-      }
-
-      // Не очищаем токены здесь: решение об окончании сессии принимает send,
-      // предварительно убедившись, что текущая сессия всё ещё та же.
-      return REFRESH_REJECTED_STATUSES.has(res.status) ? "rejected" : "unavailable";
-    } catch {
-      return "unavailable"; // нет связи, обрыв ответа или некорректный ответ
-    } finally {
-      // Старый запрос не должен сбросить ссылку на более новый refresh.
-      if (refreshing === operation) refreshing = null;
-    }
-  })();
-
-  refreshing = operation;
-  return operation.promise;
+function sessionChanged(): ApiError {
+  return new ApiError(401, "SESSION_CHANGED", "Сессия изменилась. Повторите действие");
 }
 
-async function send<T>(method: string, path: string, opts: Options, canRetry: boolean): Promise<T> {
-  const headers: Record<string, string> = { Accept: "application/json" };
-  const tokens = getTokens();
-  if (opts.auth !== false && tokens) headers.Authorization = `Bearer ${tokens.accessToken}`;
-  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+function requireCurrent(session: Credentials): void {
+  if (getSession() !== session) throw sessionChanged();
+}
 
-  const res = await rawFetch(buildUrl(path, opts.params), {
-    method,
-    headers,
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
-
-  if (res.status === 401 && opts.auth !== false && tokens) {
-    if (canRetry) {
-      const refreshed = await refreshTokens(tokens);
-
-      if (refreshed === "ok") return send<T>(method, path, opts, false);
-
-      if (refreshed === "unavailable") {
-        // Сессию сохраняем: пользователь повторит действие, когда связь или сервер восстановятся.
-        throw new ApiError(0, "SESSION_REFRESH_FAILED", "Не удалось обновить сессию из-за проблем со связью или сервера. Повторите действие");
-      }
-
-      if (refreshed === "superseded") {
-        // Сессия изменилась во время refresh. Не очищаем токены новой сессии
-        // и не запускаем обработчик выхода для неё.
-        throw new ApiError(401, "SESSION_CHANGED", "Сессия изменилась. Повторите действие");
-      }
-    }
-
-    // Не позволяем запоздавшему 401 от старого запроса очистить новую сессию.
-    if (isSameSession(getTokens(), tokens)) {
-      clearTokens();
-      onUnauthorized();
-    }
-  }
-
+async function parseResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
     let data: { code?: string; message?: string; fieldErrors?: unknown } = {};
     try {
-      data = await res.json();
-    } catch {
-      /* тело ответа не JSON */
-    }
+      const body = await res.json();
+      if (body && typeof body === "object") data = body;
+    } catch { /* тело ответа не JSON */ }
     throw new ApiError(res.status, data.code ?? "UNKNOWN", data.message ?? defaultMessage(res.status), normalizeFieldErrors(data.fieldErrors));
   }
   if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new ApiError(0, "INVALID_RESPONSE", "Сервер вернул некорректный ответ");
+  }
+}
+
+async function send<T>(method: string, path: string, opts: Options, session: Credentials | null, canRetry: boolean): Promise<T> {
+  if (session) requireCurrent(session);
+  const tokens = session?.tokens;
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (tokens) headers.Authorization = `Bearer ${tokens.accessToken}`;
+  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+
+  try {
+    const res = await rawFetch(buildUrl(path, opts.params), {
+      method,
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+
+    if (session) requireCurrent(session);
+    if (res.status === 401 && session && tokens) {
+      if (canRetry) {
+        // Запоздалый 401: другая операция уже обновила токены этой же сессии.
+        if (session.tokens !== tokens) return await send<T>(method, path, opts, session, false);
+        const result = await refresh(session);
+        requireCurrent(session);
+        if (result.kind === "ok") return await send<T>(method, path, opts, session, false);
+        if (result.kind === "unavailable") {
+          throw new ApiError(0, "SESSION_REFRESH_FAILED", "Не удалось обновить сессию. Проверьте связь и повторите действие");
+        }
+      }
+      // Окончательный 401 относится только к использованной паре.
+      if (session.tokens === tokens) {
+        clearTokens(session);
+        throw new ApiError(401, "SESSION_EXPIRED", "Сессия закончилась. Войдите снова");
+      }
+      throw sessionChanged();
+    }
+
+    const result = await parseResponse<T>(res);
+    if (session) requireCurrent(session);
+    return result;
+  } catch (error) {
+    // Даже поздний успешный ответ или ошибка чтения тела не принадлежат новому входу.
+    if (session && getSession() !== session &&
+        !(error instanceof ApiError && error.code === "SESSION_EXPIRED")) throw sessionChanged();
+    throw error;
+  }
 }
 
 export function apiRequest<T>(method: "GET" | "POST" | "PATCH", path: string, opts: Options = {}): Promise<T> {
-  return send<T>(method, path, opts, true);
+  const session = opts.auth === false ? null : getSession();
+  if (opts.auth !== false && !session) return Promise.reject(new ApiError(401, "SESSION_EXPIRED", "Требуется вход"));
+  return send<T>(method, path, opts, session, true);
+}
+
+/** Единый контракт постраничных API. */
+export async function pageRequest<T>(path: string, params: Params = {}): Promise<Page<T>> {
+  const page = await apiRequest<unknown>("GET", path, { params });
+  if (!isPage<T>(page)) throw new ApiError(0, "INVALID_RESPONSE", "Сервер вернул некорректный формат списка");
+  return page;
+}
+
+async function revoke(tokens: Tokens): Promise<Response> {
+  return rawFetch(`${BASE}/auth/logout`, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${tokens.accessToken}` },
+    body: JSON.stringify({ refreshToken: tokens.refreshToken }),
+  });
+}
+
+/**
+ * Локальный выход немедленный; сетевой отзыв только для завершённой сессии.
+ * Если refresh уже начался, дожидаемся его и отзываем ротированный токен.
+ * При 401 от logout обновляем именно старую пару без сохранения и повторяем logout.
+ * false — не удалось подтвердить отзыв на сервере.
+ */
+export async function logoutSession(): Promise<boolean> {
+  const session = getSession();
+  if (!session) return true;
+  const pending = refreshing.get(session);
+  let tokens = session.tokens;
+  let uncertainRotation = false;
+  clearTokens(session);
+  try {
+    if (pending) {
+      const result = await pending;
+      if (result.kind === "ok") tokens = result.tokens;
+      else if (result.kind === "rejected") return true; // refresh уже недействителен
+      else uncertainRotation = true; // сервер мог ротировать токен, не доставив ответ
+    }
+    const result = await revoke(tokens);
+    if (result.ok) return !uncertainRotation;
+    if (result.status !== 401) return false;
+    const renewed = await exchange(tokens);
+    if (renewed.kind === "rejected") return !uncertainRotation;
+    if (renewed.kind !== "ok") return false;
+    return (await revoke(renewed.tokens)).ok;
+  } catch {
+    return false;
+  }
 }
 
 export function errorText(e: unknown): string {

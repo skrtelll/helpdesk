@@ -1,70 +1,48 @@
 "use client";
 
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { useRouter } from "next/navigation";
-import { ApiError, clearTokens, hasCredentials, setUnauthorizedHandler } from "@/shared/api";
-import { ROUTES } from "@/shared/config";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { getSession, subscribeSession, type Credentials } from "@/shared/api";
 import { getMe } from "../api/userApi";
+import { loadSessionProfile, type ProfileResult } from "./profile";
 import type { User } from "./types";
 
 interface Session {
   user: User | null;
-  /** идёт загрузка текущего пользователя */
   loading: boolean;
-  /** не удалось загрузить пользователя (не 401): нет связи, 5xx */
   error: unknown;
-  setUser: (user: User | null) => void;
   reload: () => void;
 }
 
 const Ctx = createContext<Session | null>(null);
+const serverSnapshot = () => null;
 
 export function SessionProvider({ children }: { children: ReactNode }) {
-  const router = useRouter();
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<unknown>(undefined);
+  const session = useSyncExternalStore(subscribeSession, getSession, serverSnapshot);
+  const [profile, setProfile] = useState<{ session: Credentials; result: ProfileResult } | null>(null);
   const [tick, setTick] = useState(0);
+  const [hydrated, setHydrated] = useState(false);
 
-  // Refresh не удался: сессия закончилась, возвращаем на вход.
+  useEffect(() => { setHydrated(true); }, []);
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      setUser(null);
-      router.replace(ROUTES.login);
-    });
-  }, [router]);
-
-  useEffect(() => {
-    if (!hasCredentials()) {
-      setUser(null);
-      setLoading(false);
-      return;
-    }
+    setProfile(null);
+    if (!session) return;
     let cancelled = false;
-    setLoading(true);
-    setError(undefined);
-    getMe()
-      .then((u) => {
-        if (!cancelled) setUser(u);
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        if (e instanceof ApiError && e.status === 401) {
-          clearTokens();
-          setUser(null);
-        } else {
-          setError(e);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [tick]);
+    void loadSessionProfile(session, getMe, (result) => {
+      if (!cancelled) setProfile({ session, result });
+    });
+    return () => { cancelled = true; };
+  }, [session, tick]);
 
-  const value = useMemo<Session>(() => ({ user, loading, error, setUser, reload: () => setTick((t) => t + 1) }), [user, loading, error]);
+  const reload = useCallback(() => {
+    setProfile(null);
+    setTick((t) => t + 1);
+  }, []);
+
+  const result = profile?.session === session ? profile?.result : undefined;
+  const user = result?.user ?? null;
+  const error = result?.error;
+  const loading = !hydrated || (session !== null && !result);
+  const value = useMemo<Session>(() => ({ user, loading, error, reload }), [user, loading, error, reload]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

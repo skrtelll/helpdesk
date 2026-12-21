@@ -1,4 +1,4 @@
-import { apiRequest, type Page } from "@/shared/api";
+import { apiRequest, pageRequest, type Page } from "@/shared/api";
 import type { Ticket, TicketPriority, TicketStatus, TicketSummary } from "../model/types";
 
 export interface TicketQuery {
@@ -17,9 +17,7 @@ export interface TicketQuery {
 
 /** GET /tickets: USER получает только свои заявки, SUPPORT/ADMIN — все (документация, п. 7.3). */
 export function listTickets(q: TicketQuery = {}): Promise<Page<TicketSummary>> {
-  return apiRequest<Page<TicketSummary>>("GET", "/tickets", {
-    params: { page: q.page, size: q.size, status: q.status, priority: q.priority, category: q.category, search: q.search, sort: q.sort },
-  });
+  return pageRequest<TicketSummary>("/tickets", { page: q.page, size: q.size, status: q.status, priority: q.priority, category: q.category, search: q.search, sort: q.sort });
 }
 
 /**
@@ -27,9 +25,7 @@ export function listTickets(q: TicketQuery = {}): Promise<Page<TicketSummary>> {
  * приоритет по убыванию, затем старые первыми.
  */
 export function listQueue(q: TicketQuery = {}): Promise<Page<TicketSummary>> {
-  return apiRequest<Page<TicketSummary>>("GET", "/support/queue", {
-    params: { page: q.page, size: q.size, priority: q.priority, category: q.category, unassigned: q.unassigned, sort: q.sort },
-  });
+  return pageRequest<TicketSummary>("/support/queue", { page: q.page, size: q.size, priority: q.priority, category: q.category, unassigned: q.unassigned, sort: q.sort });
 }
 
 export function getTicket(id: string): Promise<Ticket> {

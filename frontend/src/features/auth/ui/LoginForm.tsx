@@ -1,10 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { Alert, Button, Form, Input } from "antd";
-import { getMe, homePath, useSession } from "@/entities/user";
 import { errorText, saveTokens } from "@/shared/api";
 import { ROUTES } from "@/shared/config";
 import { applyFieldErrors } from "@/shared/lib";
@@ -16,8 +14,8 @@ interface Values {
 }
 
 export function LoginForm() {
-  const router = useRouter();
-  const { setUser } = useSession();
+  const active = useRef(true);
+  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const [form] = Form.useForm();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -26,11 +24,10 @@ export function LoginForm() {
     setError(null);
     setSubmitting(true);
     try {
-      saveTokens(await login(values.email.trim(), values.password));
-      const me = await getMe();
-      setUser(me);
-      router.replace(homePath(me.role));
+      const tokens = await login(values.email.trim(), values.password);
+      if (active.current) saveTokens(tokens); // SessionProvider загрузит профиль и LoginPage перенаправит.
     } catch (e) {
+      if (!active.current) return;
       applyFieldErrors(form, e);
       setError(errorText(e));
       setSubmitting(false);
