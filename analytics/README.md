@@ -186,3 +186,52 @@ SELECT count(*), max(calculated_at) FROM analytics.support_agent_metrics;
 Для точной сверки сравните также содержимое обеих витрин по ключам
 `date` и `(date, support_agent_id)`. На время проверки запустите DAG вручную
 на отдельном стенде с приостановленным расписанием.
+
+## Спринт 6. Финализация пайплайна
+
+Интеграционный тест применяет миграции в двух базах временного PostgreSQL 16
+и вызывает Python-задачу из DAG. Он проверяет первую загрузку, повторный запуск,
+обновление заявки, откат при критичном расхождении и восстановление полной
+загрузкой. На контрольной заявке проверяются оба решения после переоткрытия,
+их привязка к разным сотрудникам и различие между неизвестным историческим
+снимком (`NULL`) и пустой текущей очередью (`0`).
+
+Для запуска из корня проекта нужны работающий Docker и Python 3.12.
+Установите зависимости в отдельном виртуальном окружении.
+
+```sh
+python3.12 -m venv .venv-analytics
+source .venv-analytics/bin/activate
+python -m pip install 'apache-airflow==3.1.0' apache-airflow-providers-postgres \
+  --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.1.0/constraints-3.12.txt
+python -m pip install 'testcontainers[postgres]==4.15.0'
+AIRFLOW_HOME="$(mktemp -d)" python -m unittest discover -s analytics/tests -v
+```
+
+Если Docker Desktop использует отдельный сокет, задайте
+`DOCKER_HOST="$(docker context inspect --format '{{.Endpoints.docker.Host}}')"`
+перед запуском теста. Тест проверяет настройки уведомления на задаче. Доставку
+письма и запуск по расписанию проверяют в Airflow на стенде.
+
+Для контроля свежести выполните в `helpdesk_analytics` запрос ниже. Он всегда
+возвращает одну строку. `MISSING` означает отсутствие успешной загрузки,
+`STALE` означает, что от последней границы загрузки прошло больше двух часов.
+Два часа оставляют один дополнительный интервал для почасового DAG.
+
+```sql
+SELECT loaded_through,
+       now() - loaded_through AS load_age,
+       CASE
+           WHEN loaded_through IS NULL THEN 'MISSING'
+           WHEN loaded_through < now() - interval '2 hours' THEN 'STALE'
+           ELSE 'OK'
+       END AS freshness
+FROM (SELECT 'helpdesk' AS pipeline) AS expected
+LEFT JOIN analytics.etl_watermark USING (pipeline);
+```
+
+При `MISSING` или `STALE` проверьте последний запуск `helpdesk_initial_load`,
+лог задачи `load_analytics` и состояние расписания. При критичной ошибке DQ
+сверьте количества из лога и убедитесь, что получатель получил письмо.
+Для демонстрации приложите статус успешного штатного запуска, результаты
+контрольной сверки двух витрин и лог остановки на тестовом расхождении.
