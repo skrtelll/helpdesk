@@ -5,6 +5,8 @@ export const ROUTES = {
   ticketNew: "/tickets/new",
   ticket: (id: string) => `/tickets/${id}`,
   queue: "/support/queue",
+  myTickets: "/support/my-tickets",
+  supportTicket: (id: string) => `/support/tickets/${encodeURIComponent(id)}`,
   adminUsers: "/admin/users",
   adminCategories: "/admin/categories",
 } as const;

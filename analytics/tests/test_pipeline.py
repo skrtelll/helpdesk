@@ -48,6 +48,9 @@ class PipelineTest(unittest.TestCase):
                 for migration in sorted((ROOT / directory).glob("V*.sql")):
                     sql(db, migration.read_text())
 
+            freshness = bag.dags["helpdesk_freshness"].get_task("check_watermark")
+            self.assertTrue(freshness.email_on_failure)
+
             context = {"dag_run": SimpleNamespace(conf={})}
 
             def hook(postgres_conn_id):
@@ -62,7 +65,8 @@ class PipelineTest(unittest.TestCase):
                 INSERT INTO users (email, password_hash, display_name, role)
                 VALUES ('user@example.test', 'fixture', 'User', 'USER'),
                        ('a@example.test', 'fixture', 'Agent A', 'SUPPORT'),
-                       ('b@example.test', 'fixture', 'Agent B', 'SUPPORT');
+                       ('b@example.test', 'fixture', 'Agent B', 'SUPPORT'),
+                       ('idle@example.test', 'fixture', 'Idle Agent', 'SUPPORT');
 
                 INSERT INTO tickets (author_id, assignee_id, category_id, title, description,
                                      status, created_at, resolved_at, closed_at)
@@ -86,10 +90,18 @@ class PipelineTest(unittest.TestCase):
                 JOIN users u ON u.email = e.email;
             """)
 
+            def check_freshness():
+                with patch.dict(freshness.python_callable.__globals__, {"PostgresHook": hook}):
+                    freshness.python_callable()
+
+            with self.assertRaisesRegex(ValueError, "отсутствует отметка"):
+                check_freshness()
+
             with patch.dict(task.python_callable.__globals__, {
                 "PostgresHook": hook, "get_current_context": lambda: context,
             }):
                 load()
+                check_freshness()
                 self.assertEqual(sql(target, """
                     SELECT tickets_created, tickets_resolved, tickets_closed,
                            avg_resolution_time_seconds, median_resolution_time_seconds,
@@ -109,8 +121,27 @@ class PipelineTest(unittest.TestCase):
                                   FROM analytics.etl_watermark WHERE pipeline = 'helpdesk')
                 """), [(0, 0)])
 
+                self.assertEqual(sql(target, """
+                    SELECT m.assigned_count, m.resolved_count, m.active_tickets
+                    FROM analytics.support_agent_metrics m
+                    JOIN analytics.dim_support_agent u ON u.user_id = m.support_agent_id
+                    WHERE u.display_name = 'Idle Agent'
+                      AND m.date = (SELECT (loaded_through AT TIME ZONE 'UTC')::date
+                                    FROM analytics.etl_watermark WHERE pipeline = 'helpdesk')
+                """), [(0, 0, 0)])
+
                 load()
                 self.assertEqual(sql(target, "SELECT count(*) FROM analytics.fact_ticket_events"), [(5,)])
+                sql(source, """
+                    UPDATE users SET role = 'USER', updated_at = clock_timestamp()
+                    WHERE email = 'idle@example.test';
+                    UPDATE categories SET name = 'Updated category', updated_at = clock_timestamp()
+                    WHERE code = 'OTHER';
+                """)
+                load()
+                self.assertEqual(sql(target, "SELECT role FROM analytics.dim_user WHERE display_name = 'Idle Agent'"), [("USER",)])
+                self.assertEqual(sql(target, "SELECT name FROM analytics.dim_category WHERE code = 'OTHER'"), [("Updated category",)])
+
                 sql(source, "UPDATE tickets SET priority = 'HIGH', updated_at = clock_timestamp()")
                 load()
                 self.assertEqual(sql(target, "SELECT priority FROM analytics.fact_tickets"), [("HIGH",)])
@@ -135,3 +166,7 @@ class PipelineTest(unittest.TestCase):
                 load(full_reload=True)
                 self.assertEqual(sql(target, "SELECT count(*) FROM analytics.fact_ticket_comments"), [(1,)])
                 self.assertEqual(sql(target, "SELECT priority FROM analytics.fact_tickets"), [("CRITICAL",)])
+
+                sql(target, "UPDATE analytics.etl_watermark SET loaded_through = now() - interval '3 hours'")
+                with self.assertRaisesRegex(ValueError, "старше двух часов"):
+                    check_freshness()

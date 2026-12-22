@@ -65,6 +65,8 @@ WITH resolved AS (
 ), keys AS (
     SELECT date, agent FROM resolved
     UNION SELECT date, agent FROM helpdesk_assignments
+    UNION SELECT %(day)s, user_id FROM analytics.dim_user
+        WHERE enabled AND role IN ('SUPPORT', 'ADMIN')
     UNION SELECT %(day)s, agent FROM active
     UNION SELECT date, support_agent_id FROM analytics.support_agent_metrics
 )

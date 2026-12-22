@@ -2,7 +2,6 @@ package com.helpdesk.backend.ticket
 
 import com.helpdesk.backend.category.Category
 import com.helpdesk.backend.category.CategoryRepository
-import com.helpdesk.backend.comment.CommentRepository
 import com.helpdesk.backend.common.ConflictException
 import com.helpdesk.backend.common.FieldViolation
 import com.helpdesk.backend.common.ForbiddenException
@@ -20,6 +19,7 @@ import com.helpdesk.backend.user.Role
 import com.helpdesk.backend.user.User
 import com.helpdesk.backend.user.UserRepository
 import jakarta.persistence.criteria.Predicate
+import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Pageable
 import org.springframework.data.jpa.domain.Specification
 import org.springframework.stereotype.Service
@@ -35,7 +35,6 @@ class TicketService(
     private val tickets: TicketRepository,
     private val categories: CategoryRepository,
     private val users: UserRepository,
-    private val comments: CommentRepository,
     private val historyRepo: TicketHistoryRepository,
     private val audit: TicketHistoryRecorder,
 ) {
@@ -74,22 +73,26 @@ class TicketService(
                 listOf(FieldViolation("assigneeId", "доступен только сотрудникам")),
             )
         }
-        val spec = buildSpec(current, status, priority, category, assigneeId, search)
-        return PageResponse.of(tickets.findAll(spec, pageable).map { it.toSummary() })
+        val requested = pageable.sort.toList()
+        val filter = buildSpec(current, status, priority, category, assigneeId, search)
+        // Порядок задаётся в спецификации: priority сортируется рангом, а не строкой
+        val spec = Specification<Ticket> { root, query, cb ->
+            if (query != null && query.resultType != Long::class.java) {
+                query.orderBy(TicketOrdering.orders(requested, TicketOrdering.DEFAULT_TICKET, root, cb))
+            }
+            filter.toPredicate(root, query, cb)
+        }
+        val unsorted = PageRequest.of(pageable.pageNumber, pageable.pageSize)
+        return PageResponse.of(tickets.findAll(spec, unsorted).map { it.toSummary() })
     }
 
+    /**
+     * История заявки. Фильтр видимости применяется в самом запросе: пользователь не получает
+     * COMMENT_ADDED по внутренним комментариям ни при каком порядке записей.
+     */
     fun history(current: User, id: UUID): List<HistoryResponse> {
         val ticket = loadVisible(current, id)
-        val ticketId = ticket.id!!
-        // USER не видит COMMENT_ADDED по внутренним комментариям (раздел 7.3)
-        val hiddenCommentIds: Set<String> =
-            if (current.role.isStaff()) emptySet()
-            else comments.findByTicketIdAndInternalTrue(ticketId).mapNotNull { it.id?.toString() }.toSet()
-        return historyRepo.findByTicketIdOrderByCreatedAtAsc(ticketId)
-            .filterNot { event ->
-                event.eventType == TicketEventType.COMMENT_ADDED &&
-                        event.newValue?.let { it in hiddenCommentIds } == true
-            }
+        return historyRepo.findVisibleHistory(ticket.id!!, current.role.isStaff())
             .map { it.toHistoryResponse() }
     }
 
@@ -108,13 +111,13 @@ class TicketService(
         )
         val ticket = loadOrNotFound(id)
         if (updated == 0) {
+            // Сначала состояние заявки (кто взял и в каком статусе), потом версия.
+            // Иначе проигравший гонку получает VERSION_CONFLICT вместо ALREADY_ASSIGNED.
             when {
                 ticket.assignee != null ->
                     throw ConflictException("ALREADY_ASSIGNED", "Заявка уже взята другим сотрудником")
                 ticket.status != TicketStatus.NEW ->
                     throw ConflictException("INVALID_STATUS_TRANSITION", "Заявку нельзя взять в статусе ${ticket.status}")
-                ticket.version != version ->
-                    throw ConflictException("VERSION_CONFLICT", "Заявка изменена, обновите данные")
                 else ->
                     throw ConflictException("VERSION_CONFLICT", "Заявка изменена, обновите данные")
             }
@@ -161,6 +164,7 @@ class TicketService(
         }
         ensureNotTerminal(ticket)
         checkVersion(ticket, req.version!!)
+        // Закрытие и отмена через PATCH не допускаются: только POST /close и POST /cancel
         val action = TicketStateMachine.actionFor(ticket.status, target)
             ?: throw ConflictException("INVALID_STATUS_TRANSITION", "Переход ${ticket.status} → $target недопустим")
         return applyTransition(current, ticket, action)
@@ -172,6 +176,9 @@ class TicketService(
         requireAuthorOrAdmin(current, ticket)
         ensureNotTerminal(ticket)
         checkVersion(ticket, version)
+        if (ticket.assignee != null) {
+            throw ConflictException("INVALID_STATUS_TRANSITION", "Заявка с исполнителем не может быть отменена")
+        }
         return applyTransition(current, ticket, TicketAction.CANCEL)
     }
 
@@ -230,6 +237,7 @@ class TicketService(
 
     // ---- внутренние помощники ----
 
+    /** Единая точка смены статуса: меняет заявку и пишет историю в той же транзакции. */
     private fun applyTransition(actor: User, ticket: Ticket, action: TicketAction): TicketResponse {
         val from = ticket.status
         val to = ticket.transition(action, dbNow())
@@ -277,6 +285,7 @@ class TicketService(
     private fun loadOrNotFound(id: UUID): Ticket =
         tickets.findById(id).orElseThrow { NotFoundException("Заявка не найдена") }
 
+    /** Загрузка с блокировкой строки: для всех операций, которые меняют заявку. */
     private fun loadForUpdate(id: UUID): Ticket =
         tickets.findForUpdate(id) ?: throw NotFoundException("Заявка не найдена")
 
