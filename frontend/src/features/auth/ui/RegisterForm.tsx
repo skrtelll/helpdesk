@@ -30,7 +30,6 @@ export function RegisterForm() {
     } catch (e) {
       applyFieldErrors(form, e);
       setError(errorText(e));
-    } finally {
       setSubmitting(false);
     }
   }
@@ -42,10 +41,10 @@ export function RegisterForm() {
         <Form.Item name="displayName" label="Имя" rules={[{ required: true, whitespace: true, message: "Введите имя" }, { max: 100, message: "Не длиннее 100 символов" }]}>
           <Input />
         </Form.Item>
-        <Form.Item name="email" label="Email" rules={[{ required: true, message: "Введите email" }, { type: "email", message: "Некорректный email" }]}>
+        <Form.Item name="email" label="Email" rules={[{ required: true, message: "Введите email" }, { type: "email", message: "Некорректный email" }, { max: 254, message: "Не длиннее 254 символов" }]}>
           <Input autoComplete="username" />
         </Form.Item>
-        <Form.Item name="password" label="Пароль" rules={[{ required: true, message: "Введите пароль" }, { min: 8, message: "Минимум 8 символов" }]}>
+        <Form.Item name="password" label="Пароль" rules={[{ required: true, message: "Введите пароль" }, { min: 8, message: "Минимум 8 символов" }, { max: 72, message: "Не длиннее 72 символов" }]}>
           <Input.Password autoComplete="new-password" />
         </Form.Item>
         <Button type="primary" htmlType="submit" loading={submitting} block>Зарегистрироваться</Button>
