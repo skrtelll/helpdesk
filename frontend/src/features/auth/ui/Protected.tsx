@@ -18,6 +18,7 @@ interface NavItem {
 
 const NAV: NavItem[] = [
   { href: ROUTES.queue, label: "Очередь", roles: ["SUPPORT", "ADMIN"] },
+  { href: ROUTES.myTickets, label: "Мои в работе", roles: ["SUPPORT", "ADMIN"] },
   { href: ROUTES.tickets, label: "Заявки" },
   { href: ROUTES.ticketNew, label: "Новая заявка" },
   { href: ROUTES.adminUsers, label: "Пользователи", roles: ["ADMIN"] },
@@ -49,6 +50,7 @@ export function Protected({ roles, children }: { roles?: UserRole[]; children: R
     label: <Link href={n.href}>{n.label}</Link>,
   }));
   const selected = pathname === ROUTES.ticketNew ? ROUTES.ticketNew :
+    pathname?.startsWith("/support/tickets/") ? ROUTES.myTickets :
     pathname?.startsWith(ROUTES.tickets + "/") ? ROUTES.tickets : pathname;
 
   return (

@@ -51,3 +51,26 @@ export const PRIORITY_LABEL: Record<TicketPriority, string> = {
 export function formatDate(iso: string): string {
   return new Date(iso).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" });
 }
+
+export interface TicketComment {
+  id: string;
+  ticketId: string;
+  author: PersonRef & { role: "USER" | "SUPPORT" | "ADMIN" };
+  text: string;
+  internal: boolean;
+  createdAt: string;
+}
+
+export type HistoryEventType =
+  | "TICKET_CREATED" | "STATUS_CHANGED" | "PRIORITY_CHANGED"
+  | "CATEGORY_CHANGED" | "ASSIGNEE_CHANGED" | "COMMENT_ADDED"
+  | "TICKET_RESOLVED" | "TICKET_REOPENED" | "TICKET_CLOSED" | "TICKET_CANCELLED";
+
+export interface TicketHistoryEvent {
+  eventType: HistoryEventType;
+  fieldName: string | null;
+  oldValue: string | null;
+  newValue: string | null;
+  changedBy: PersonRef | null;
+  createdAt: string;
+}
