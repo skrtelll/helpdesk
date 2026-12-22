@@ -10,13 +10,15 @@ export interface TicketQuery {
   sort?: string;
   /** GET /tickets и GET /support/my-tickets */
   status?: TicketStatus;
+  /** GET /tickets: поиск по номеру заявки и теме. */
+  search?: string;
   /** только GET /support/queue */
   unassigned?: boolean;
 }
 
 /** GET /tickets: USER получает только свои заявки, SUPPORT/ADMIN — все (документация, п. 7.3). */
 export function listTickets(q: TicketQuery = {}): Promise<Page<TicketSummary>> {
-  return pageRequest<TicketSummary>("/tickets", { page: q.page, size: q.size, status: q.status, priority: q.priority, category: q.category, sort: q.sort });
+  return pageRequest<TicketSummary>("/tickets", { page: q.page, size: q.size, status: q.status, priority: q.priority, category: q.category, search: q.search?.trim() || undefined, sort: q.sort });
 }
 
 /**

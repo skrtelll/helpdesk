@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Alert, Button, Select, Space, Typography } from "antd";
+import { Alert, Button, Input, Select, Space, Typography } from "antd";
 import { Protected } from "@/features/auth";
 import { listCategories } from "@/entities/category";
 import { PRIORITIES, PRIORITY_LABEL, STATUSES, STATUS_LABEL, TicketTable, listTickets, type TicketPriority, type TicketStatus } from "@/entities/ticket";
@@ -30,14 +30,24 @@ function TicketListContent() {
   const [priority, setPriority] = useState<TicketPriority | undefined>();
   const [category, setCategory] = useState<string | undefined>();
   const [sort, setSort] = useState(DEFAULT_SORT);
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearch(searchInput.trim());
+      setPage(0);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
   const categories = useAsync(listCategories, []);
   const { data, error, loading, reload } = useAsync(
-    () => listTickets({ page, size: PAGE_SIZE, status, priority, category, sort }),
-    [page, status, priority, category, sort],
+    () => listTickets({ page, size: PAGE_SIZE, status, priority, category, search, sort }),
+    [page, status, priority, category, search, sort],
   );
-  const filtered = status !== undefined || priority !== undefined || category !== undefined;
+  const filtered = status !== undefined || priority !== undefined || category !== undefined || search !== "";
   function reset() {
-    setStatus(undefined); setPriority(undefined); setCategory(undefined); setSort(DEFAULT_SORT); setPage(0);
+    setStatus(undefined); setPriority(undefined); setCategory(undefined); setSort(DEFAULT_SORT); setSearchInput(""); setSearch(""); setPage(0);
   }
   const createButton = <Link href={ROUTES.ticketNew}><Button type="primary">Создать заявку</Button></Link>;
 
@@ -59,6 +69,14 @@ function TicketListContent() {
         <Alert type="warning" showIcon message="Не удалось загрузить категории" action={<Button size="small" onClick={categories.reload}>Повторить</Button>} style={{ marginBottom: 16 }} />
       )}
       <Space wrap style={{ marginBottom: 16 }}>
+        <Input.Search
+          aria-label="Поиск заявок по номеру или теме"
+          placeholder="Номер заявки или тема"
+          allowClear
+          value={searchInput}
+          onChange={(event) => setSearchInput(event.target.value)}
+          style={{ width: 260 }}
+        />
         <Select<TicketStatus> allowClear aria-label="Статус заявки" placeholder="Все статусы" value={status} style={{ width: 180 }}
           options={STATUSES.map((value) => ({ value, label: STATUS_LABEL[value] }))} onChange={(v) => { setStatus(v); setPage(0); }} />
         <Select<TicketPriority> allowClear aria-label="Приоритет заявки" placeholder="Все приоритеты" value={priority} style={{ width: 170 }}
@@ -66,7 +84,7 @@ function TicketListContent() {
         <Select<string> allowClear aria-label="Категория заявки" placeholder="Все категории" value={category} style={{ width: 190 }}
           loading={categories.loading} options={(categories.data ?? []).map((c) => ({ value: c.code, label: c.name }))} onChange={(v) => { setCategory(v); setPage(0); }} />
         <Select<string> aria-label="Сортировка" value={sort} options={SORT_OPTIONS} style={{ width: 210 }} onChange={(v) => { setSort(v); setPage(0); }} />
-        <Button onClick={reset} disabled={!filtered && sort === DEFAULT_SORT}>Сбросить</Button>
+        <Button onClick={reset} disabled={!filtered && sort === DEFAULT_SORT && searchInput === ""}>Сбросить</Button>
         <Button onClick={reload} loading={loading}>Обновить</Button>
       </Space>
       {content}
