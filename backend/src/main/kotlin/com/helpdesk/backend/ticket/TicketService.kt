@@ -99,7 +99,7 @@ class TicketService(
             version = version,
             now = dbNow(),
         )
-        val ticket = loadOrNotFound(id) // после UPDATE контекст очищен, объект свежий
+        val ticket = loadOrNotFound(id)
         if (updated == 0) {
             // Сначала состояние заявки (кто взял и в каком статусе), потом версия.
             // Иначе проигравший гонку получает VERSION_CONFLICT вместо ALREADY_ASSIGNED.
@@ -181,7 +181,6 @@ class TicketService(
         return applyTransition(current, ticket, TicketAction.CLOSE)
     }
 
-    /** Вызывается из CommentService: публичный комментарий USER в WAITING_FOR_USER → IN_PROGRESS (BR-013). */
     @Transactional
     fun resumeAfterUserReply(author: User, ticket: Ticket) {
         if (ticket.status == TicketStatus.WAITING_FOR_USER) {
