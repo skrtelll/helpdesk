@@ -24,6 +24,14 @@ x-airflow: &airflow
     AIRFLOW__API__SECRET_KEY: ${AIRFLOW_SECRET_KEY:-}
     AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_SECRET_KEY:-}
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    HELPDESK_DQ_ALERT_EMAIL: ${HELPDESK_DQ_ALERT_EMAIL:-}
+    AIRFLOW__SMTP__SMTP_HOST: ${AIRFLOW__SMTP__SMTP_HOST:-localhost}
+    AIRFLOW__SMTP__SMTP_PORT: ${AIRFLOW__SMTP__SMTP_PORT:-25}
+    AIRFLOW__SMTP__SMTP_USER: ${AIRFLOW__SMTP__SMTP_USER:-}
+    AIRFLOW__SMTP__SMTP_PASSWORD: ${AIRFLOW__SMTP__SMTP_PASSWORD:-}
+    AIRFLOW__SMTP__SMTP_MAIL_FROM: ${AIRFLOW__SMTP__SMTP_MAIL_FROM:-airflow@example.com}
+    AIRFLOW__SMTP__SMTP_STARTTLS: ${AIRFLOW__SMTP__SMTP_STARTTLS:-true}
+    AIRFLOW__SMTP__SMTP_SSL: ${AIRFLOW__SMTP__SMTP_SSL:-false}
     AIRFLOW_CONN_HELPDESK_OPERATIONAL: '{"conn_type": "postgres", "host": "${DB_HOST}", "port": ${DB_PORT:-5432}, "schema": "${DB_NAME:-helpdesk}", "login": "${ETL_DB_USER:-${DB_USER:-helpdesk}}", "password": "${ETL_DB_PASSWORD:-${DB_PASSWORD}}"}'
     AIRFLOW_CONN_HELPDESK_ANALYTICS: '{"conn_type": "postgres", "host": "${DB_HOST}", "port": ${DB_PORT:-5432}, "schema": "${ANALYTICS_DB_NAME:-helpdesk}", "login": "${ETL_DB_USER:-${DB_USER:-helpdesk}}", "password": "${ETL_DB_PASSWORD:-${DB_PASSWORD}}"}'
   volumes:
