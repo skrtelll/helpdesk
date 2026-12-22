@@ -19,6 +19,7 @@ import com.helpdesk.backend.user.Role
 import com.helpdesk.backend.user.User
 import com.helpdesk.backend.user.UserRepository
 import jakarta.persistence.criteria.Predicate
+import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Pageable
 import org.springframework.data.jpa.domain.Specification
 import org.springframework.stereotype.Service
@@ -72,8 +73,17 @@ class TicketService(
                 listOf(FieldViolation("assigneeId", "доступен только сотрудникам")),
             )
         }
-        val spec = buildSpec(current, status, priority, category, assigneeId, search)
-        return PageResponse.of(tickets.findAll(spec, pageable).map { it.toSummary() })
+        val requested = pageable.sort.toList()
+        val filter = buildSpec(current, status, priority, category, assigneeId, search)
+        // Порядок задаётся в спецификации: priority сортируется рангом, а не строкой
+        val spec = Specification<Ticket> { root, query, cb ->
+            if (query != null && query.resultType != Long::class.java) {
+                query.orderBy(TicketOrdering.orders(requested, TicketOrdering.DEFAULT_TICKET, root, cb))
+            }
+            filter.toPredicate(root, query, cb)
+        }
+        val unsorted = PageRequest.of(pageable.pageNumber, pageable.pageSize)
+        return PageResponse.of(tickets.findAll(spec, unsorted).map { it.toSummary() })
     }
 
     /**
