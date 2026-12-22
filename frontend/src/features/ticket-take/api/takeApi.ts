@@ -1,5 +1,5 @@
-import { apiRequest } from "@/shared/api";
-import { getTicket } from "@/entities/ticket";
+import { ApiError, getSession } from "@/shared/api";
+import { getTicket, takeTicketVersion } from "@/entities/ticket";
 
 /**
  * POST /tickets/{id}/take (SUPPORT/ADMIN, документация п. 7.3, 12): атомарно берёт свободную заявку.
@@ -7,6 +7,8 @@ import { getTicket } from "@/entities/ticket";
  * Ожидаемые ошибки: 409 ALREADY_ASSIGNED, 409 INVALID_STATUS_TRANSITION, 409 VERSION_CONFLICT.
  */
 export async function takeTicket(id: string): Promise<void> {
+  const session = getSession();
   const { version } = await getTicket(id);
-  await apiRequest<unknown>("POST", `/tickets/${encodeURIComponent(id)}/take`, { body: { version } });
+  if (getSession() !== session) throw new ApiError(401, "SESSION_CHANGED", "Сессия изменилась. Повторите действие");
+  await takeTicketVersion(id, version);
 }

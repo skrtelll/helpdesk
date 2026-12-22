@@ -1,0 +1,1 @@
+export { SupportTicketDetailPage } from "./SupportTicketDetailPage";

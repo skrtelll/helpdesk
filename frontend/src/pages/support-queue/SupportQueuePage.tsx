@@ -2,11 +2,11 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Alert, Checkbox, Select, Table, Typography, type TableColumnsType } from "antd";
+import { Alert, Button, Card, Checkbox, Select, Space, Statistic, Table, Typography, type TableColumnsType } from "antd";
 import { Protected } from "@/features/auth";
 import { TakeButton } from "@/features/ticket-take";
 import { listCategories } from "@/entities/category";
-import { PRIORITIES, PRIORITY_LABEL, TicketPriorityTag, TicketStatusTag, formatDate, listQueue, type TicketPriority, type TicketSummary } from "@/entities/ticket";
+import { PRIORITIES, PRIORITY_LABEL, TicketPriorityTag, TicketStatusTag, formatDate, getCriticalQueueCount, listQueue, type TicketPriority, type TicketSummary } from "@/entities/ticket";
 import { ROUTES } from "@/shared/config";
 import { useAsync } from "@/shared/lib";
 import { EmptyState, ErrorState, LoadingState, PageContainer } from "@/shared/ui";
@@ -30,10 +30,17 @@ function QueueContent() {
   const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const categories = useAsync(listCategories, []);
+  const critical = useAsync(getCriticalQueueCount, []);
   const { data, error, loading, reload } = useAsync(
     () => listQueue({ page, size: PAGE_SIZE, priority: priority || undefined, category: category || undefined, unassigned: unassigned || undefined, sort: sort || undefined }),
     [page, priority, category, unassigned, sort],
   );
+
+  function refreshQueue(resetPage = false) {
+    if (resetPage) setPage(0);
+    reload();
+    critical.reload();
+  }
 
   // При смене фильтра или сортировки возвращаемся на первую страницу
   const withReset = <T,>(set: (v: T) => void) => (v: T) => {
@@ -42,7 +49,7 @@ function QueueContent() {
   };
 
   const columns: TableColumnsType<TicketSummary> = [
-    { title: "№", dataIndex: "number", render: (number: string, t: TicketSummary) => <Link href={ROUTES.ticket(t.id)}>{number}</Link> },
+    { title: "№", dataIndex: "number", render: (number: string, t: TicketSummary) => <Link href={ROUTES.supportTicket(t.id)}>{number}</Link> },
     { title: "Тема", dataIndex: "title" },
     { title: "Приоритет", dataIndex: "priority", render: (p: TicketSummary["priority"]) => <TicketPriorityTag priority={p} /> },
     { title: "Категория", dataIndex: "category", render: (c: TicketSummary["category"]) => c.name },
@@ -57,11 +64,11 @@ function QueueContent() {
           ticket={t}
           onTaken={() => {
             setNotice({ type: "success", text: `Заявка ${t.number} взята в работу` });
-            reload();
+            refreshQueue(true);
           }}
           onError={(text) => {
             setNotice({ type: "error", text });
-            reload();
+            refreshQueue(true);
           }}
         />
       ),
@@ -87,10 +94,20 @@ function QueueContent() {
 
   return (
     <PageContainer width="wide">
-      <Typography.Title level={3}>Очередь поддержки</Typography.Title>
+      <Space wrap style={{ display: "flex", justifyContent: "space-between", marginBottom: 16 }}>
+        <Typography.Title level={3} style={{ margin: 0 }}>Очередь поддержки</Typography.Title>
+        <Button onClick={() => refreshQueue()} loading={loading || critical.loading}>Обновить</Button>
+      </Space>
+      <Card size="small" style={{ maxWidth: 340, marginBottom: 16 }}>
+        {critical.error ? <Alert type="warning" showIcon message="Счётчик критичных недоступен" action={<Button size="small" onClick={critical.reload}>Повторить</Button>} /> :
+          <Space direction="vertical">
+            <Statistic title="Критичные заявки во всей очереди" value={critical.data ?? "—"} loading={critical.loading} valueStyle={{ color: "#b42318" }} />
+            <Button size="small" type="link" style={{ padding: 0 }} onClick={() => { setPriority("CRITICAL"); setCategory(""); setUnassigned(false); setPage(0); }}>Показать критичные</Button>
+          </Space>}
+      </Card>
       {notice && <Alert type={notice.type} showIcon closable message={notice.text} onClose={() => setNotice(null)} style={{ marginBottom: 16 }} />}
       {categories.error !== undefined && (
-        <Alert type="warning" showIcon message="Не удалось загрузить категории, фильтр по категории недоступен" style={{ marginBottom: 16 }} />
+        <Alert type="warning" showIcon message="Не удалось загрузить категории, фильтр по категории недоступен" action={<Button size="small" onClick={categories.reload}>Повторить</Button>} style={{ marginBottom: 16 }} />
       )}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", marginBottom: 16 }}>
         <Select<string> value={category} onChange={withReset(setCategory)} style={{ width: 190 }} loading={categories.loading} options={[{ value: "", label: "Все категории" }, ...(categories.data ?? []).map((c) => ({ value: c.code, label: c.name }))]} />

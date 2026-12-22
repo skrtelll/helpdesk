@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Alert, Button, Form, Input } from "antd";
 import { createTicket } from "@/entities/ticket";
+import { isStaff, useSession } from "@/entities/user";
 import { errorText } from "@/shared/api";
 import { ROUTES } from "@/shared/config";
 import { applyFieldErrors } from "@/shared/lib";
@@ -15,6 +16,7 @@ interface Values {
 
 export function CreateTicketForm() {
   const router = useRouter();
+  const { user } = useSession();
   const [form] = Form.useForm();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -25,7 +27,7 @@ export function CreateTicketForm() {
     try {
       // Клиент передаёт только title и description; статус, категория и приоритет выставляются на backend.
       const ticket = await createTicket({ title: values.title.trim(), description: values.description.trim() });
-      router.push(ROUTES.ticket(ticket.id));
+      router.push(user && isStaff(user.role) ? ROUTES.supportTicket(ticket.id) : ROUTES.ticket(ticket.id));
     } catch (e) {
       applyFieldErrors(form, e);
       setError(errorText(e));

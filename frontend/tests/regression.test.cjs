@@ -263,3 +263,156 @@ test("API админ-панели соответствует DTO и URL backend"
     { url: "/api/v1/admin/categories/2/active", method: "PATCH", body: { active: false } },
   ]);
 });
+
+const {
+  listMyTickets, getCriticalQueueCount, takeTicketVersion, cancelTicket, closeTicket,
+  changeTicketStatus, changeTicketPriority, changeTicketCategory, assignTicket,
+  listTicketComments, addTicketComment, listTicketHistory,
+} = require("../src/entities/ticket/api/ticketApi");
+const { ticketPermissions, staffStatusOptions, isTerminal } = require("../src/features/ticket-workspace/model/permissions");
+
+const sampleTicket = {
+  id: "ticket-1", number: "HD-1", title: "Тема", description: "Описание",
+  status: "NEW", priority: "LOW", category: { code: "OTHER", name: "Другое" },
+  author: { id: "author", displayName: "Автор" }, assignee: null,
+  createdAt: "2026-01-01T10:00:00Z", updatedAt: "2026-01-01T10:00:00Z",
+  version: 7, resolvedAt: null, closedAt: null, cancelledAt: null,
+};
+const author = { id: "author", role: "USER" };
+const otherUser = { id: "other", role: "USER" };
+const support = { id: "support", role: "SUPPORT" };
+const admin = { id: "admin", role: "ADMIN" };
+
+test("фильтры общего списка и мои заявки передают поддерживаемые backend параметры", async () => {
+  const calls = [];
+  global.fetch = async (url, init) => {
+    calls.push({ url, method: init.method });
+    return response({ content: [], page: 0, size: 10, totalElements: 0, totalPages: 0 });
+  };
+  await listTickets({ page: 0, size: 10, status: "WAITING_FOR_USER", category: "HARDWARE", priority: "HIGH", sort: "updatedAt,desc" });
+  await listMyTickets({ page: 0, size: 10, sort: "createdAt,desc" });
+  await listMyTickets({ page: 2, size: 10, status: "CLOSED", sort: "updatedAt,desc" });
+  assert.deepEqual(calls, [
+    { url: "/api/v1/tickets?page=0&size=10&status=WAITING_FOR_USER&priority=HIGH&category=HARDWARE&sort=updatedAt%2Cdesc", method: "GET" },
+    { url: "/api/v1/support/my-tickets?page=0&size=10&sort=createdAt%2Cdesc", method: "GET" },
+    { url: "/api/v1/support/my-tickets?page=2&size=10&status=CLOSED&sort=updatedAt%2Cdesc", method: "GET" },
+  ]);
+});
+
+test("счётчик критичных использует totalElements, а не количество на странице", async () => {
+  global.fetch = async (url, init) => {
+    assert.equal(url, "/api/v1/support/queue?page=0&size=1&priority=CRITICAL");
+    assert.equal(init.method, "GET");
+    return response({ content: [{ ...sampleTicket, priority: "CRITICAL" }], page: 0, size: 1, totalElements: 37, totalPages: 37 });
+  };
+  assert.equal(await getCriticalQueueCount(), 37);
+  global.fetch = async () => new Response(null, { status: 503 });
+  await assert.rejects(getCriticalQueueCount(), { status: 503 });
+});
+
+test("комментарии: пагинация, публичная и внутренняя запись; история — массив", async () => {
+  const comment = { id: "c1", ticketId: sampleTicket.id, author: { id: author.id, displayName: "Автор", role: "USER" }, text: "Ответ", internal: false, createdAt: sampleTicket.createdAt };
+  const page = { content: [comment], page: 1, size: 20, totalElements: 21, totalPages: 2 };
+  const event = { eventType: "COMMENT_ADDED", fieldName: null, oldValue: null, newValue: "c1", changedBy: sampleTicket.author, createdAt: sampleTicket.createdAt };
+  const requests = [];
+  global.fetch = async (url, init) => {
+    requests.push({ url, method: init.method, body: init.body ? body(init) : undefined });
+    return url.includes("/history") ? response([event]) : init.method === "GET" ? response(page) : response({ ...comment, ...body(init) });
+  };
+  assert.deepEqual(await listTicketComments(sampleTicket.id, 1, 20), page);
+  assert.equal((await addTicketComment(sampleTicket.id, "Ответ")).internal, false);
+  assert.equal((await addTicketComment(sampleTicket.id, "Внутренний", true)).internal, true);
+  assert.deepEqual(await listTicketHistory(sampleTicket.id), [event]);
+  assert.deepEqual(requests, [
+    { url: "/api/v1/tickets/ticket-1/comments?page=1&size=20", method: "GET", body: undefined },
+    { url: "/api/v1/tickets/ticket-1/comments", method: "POST", body: { text: "Ответ", internal: false } },
+    { url: "/api/v1/tickets/ticket-1/comments", method: "POST", body: { text: "Внутренний", internal: true } },
+    { url: "/api/v1/tickets/ticket-1/history", method: "GET", body: undefined },
+  ]);
+  global.fetch = async () => response({ content: [] });
+  await assert.rejects(listTicketHistory(sampleTicket.id), { code: "INVALID_RESPONSE" });
+});
+
+test("версии и DTO операций карточки заявки совпадают с TicketController", async () => {
+  const calls = [];
+  global.fetch = async (url, init) => {
+    calls.push([url, init.method, body(init)]);
+    return response({ ...sampleTicket, version: 8 });
+  };
+  assert.equal((await takeTicketVersion("ticket-1", 7)).version, 8);
+  await cancelTicket("ticket-1", 8);
+  await closeTicket("ticket-1", 9);
+  await changeTicketStatus("ticket-1", "WAITING_FOR_USER", 10);
+  await changeTicketPriority("ticket-1", "CRITICAL", 11);
+  await changeTicketCategory("ticket-1", "HARDWARE", 12);
+  await assignTicket("ticket-1", "employee-1", 13);
+  assert.deepEqual(calls, [
+    ["/api/v1/tickets/ticket-1/take", "POST", { version: 7 }],
+    ["/api/v1/tickets/ticket-1/cancel", "POST", { version: 8 }],
+    ["/api/v1/tickets/ticket-1/close", "POST", { version: 9 }],
+    ["/api/v1/tickets/ticket-1/status", "PATCH", { status: "WAITING_FOR_USER", version: 10 }],
+    ["/api/v1/tickets/ticket-1/priority", "PATCH", { priority: "CRITICAL", version: 11 }],
+    ["/api/v1/tickets/ticket-1/category", "PATCH", { categoryCode: "HARDWARE", version: 12 }],
+    ["/api/v1/tickets/ticket-1/assign", "POST", { assigneeId: "employee-1", version: 13 }],
+  ]);
+});
+
+test("409 конфликт версии не повторяет мутацию автоматически, передаётся UI", async () => {
+  let n = 0;
+  global.fetch = async () => { n++; return Response.json({ code: "VERSION_CONFLICT", message: "Заявка изменена" }, { status: 409 }); };
+  await assert.rejects(changeTicketPriority("ticket-1", "HIGH", 7), { status: 409, code: "VERSION_CONFLICT" });
+  assert.equal(n, 1);
+  assert.deepEqual(getSession().tokens, A);
+});
+
+test("USER может отменить только свою NEW без исполнителя и закрыть только свою RESOLVED", () => {
+  assert.deepEqual(ticketPermissions(author, sampleTicket), {
+    staff: false, canComment: true, canEdit: false, canAssign: false, canTake: false, canCancel: true, canClose: false, statusOptions: [],
+  });
+  assert.equal(ticketPermissions(author, { ...sampleTicket, assignee: { id: support.id } }).canCancel, false);
+  assert.equal(ticketPermissions(author, { ...sampleTicket, status: "IN_PROGRESS" }).canCancel, false);
+  assert.equal(ticketPermissions(author, { ...sampleTicket, status: "RESOLVED" }).canClose, true);
+  assert.equal(ticketPermissions(otherUser, { ...sampleTicket, status: "RESOLVED" }).canClose, false);
+  assert.equal(ticketPermissions(otherUser, sampleTicket).canComment, false);
+  assert.equal(ticketPermissions(otherUser, sampleTicket).canCancel, false);
+});
+
+test("SUPPORT и ADMIN видят только разрешённые переходы; assign только ADMIN", () => {
+  assert.equal(ticketPermissions(support, sampleTicket).canTake, true);
+  assert.equal(ticketPermissions(support, sampleTicket).canAssign, false);
+  assert.equal(ticketPermissions(support, sampleTicket).canCancel, false);
+  assert.equal(ticketPermissions(support, { ...sampleTicket, status: "RESOLVED" }).canClose, false);
+  assert.equal(ticketPermissions(admin, sampleTicket).canAssign, true);
+  assert.equal(ticketPermissions(admin, sampleTicket).canCancel, true);
+  assert.equal(ticketPermissions(admin, { ...sampleTicket, status: "RESOLVED" }).canClose, true);
+  const expected = {
+    NEW: [],
+    IN_PROGRESS: ["WAITING_FOR_USER", "RESOLVED"],
+    WAITING_FOR_USER: ["IN_PROGRESS"],
+    RESOLVED: ["IN_PROGRESS"],
+    CLOSED: [],
+    CANCELLED: [],
+  };
+  for (const [status, moves] of Object.entries(expected)) {
+    assert.deepEqual(staffStatusOptions(status), moves);
+    assert.deepEqual(ticketPermissions(support, { ...sampleTicket, status }).statusOptions, moves);
+    assert.deepEqual(ticketPermissions(admin, { ...sampleTicket, status }).statusOptions, moves);
+    assert.deepEqual(ticketPermissions(author, { ...sampleTicket, status }).statusOptions, []);
+  }
+});
+
+test("CLOSED и CANCELLED доступны только для чтения всем ролям", () => {
+  for (const status of ["CLOSED", "CANCELLED"]) {
+    assert.equal(isTerminal(status), true);
+    for (const user of [author, support, admin]) {
+      const p = ticketPermissions(user, { ...sampleTicket, status });
+      assert.equal(p.canComment, false);
+      assert.equal(p.canEdit, false);
+      assert.equal(p.canAssign, false);
+      assert.equal(p.canCancel, false);
+      assert.equal(p.canClose, false);
+      assert.equal(p.canTake, false);
+      assert.deepEqual(p.statusOptions, []);
+    }
+  }
+});
