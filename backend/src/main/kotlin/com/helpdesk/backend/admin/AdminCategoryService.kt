@@ -21,7 +21,7 @@ class AdminCategoryService(private val categories: CategoryRepository) {
     fun create(req: CreateCategoryRequest): AdminCategoryResponse {
         if (categories.existsByCode(req.code!!)) throw codeTaken()
         val category = Category().apply {
-            code = req.code
+            code = req.code!!
             name = req.name!!
             description = req.description
             active = true
@@ -33,11 +33,16 @@ class AdminCategoryService(private val categories: CategoryRepository) {
         }
     }
 
+    /**
+     * Ответ формируется после flush: updatedAt ставится при записи в БД,
+     * поэтому до сохранения в ответе было бы старое значение.
+     */
     @Transactional
     fun update(id: UUID, req: UpdateCategoryRequest): AdminCategoryResponse {
         val category = load(id)
         req.name?.let { category.name = it }
         req.description?.let { category.description = it }
+        categories.saveAndFlush(category)
         return category.toAdminResponse()
     }
 
@@ -46,6 +51,7 @@ class AdminCategoryService(private val categories: CategoryRepository) {
     fun setActive(id: UUID, active: Boolean): AdminCategoryResponse {
         val category = load(id)
         category.active = active
+        categories.saveAndFlush(category)
         return category.toAdminResponse()
     }
 

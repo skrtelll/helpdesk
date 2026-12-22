@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.exc.InvalidFormatException
 import jakarta.servlet.http.HttpServletRequest
 import org.slf4j.LoggerFactory
 import org.springframework.dao.CannotAcquireLockException
+import org.springframework.dao.DataAccessException
 import org.springframework.dao.DataAccessResourceFailureException
+import org.springframework.dao.PessimisticLockingFailureException
 import org.springframework.dao.QueryTimeoutException
 import org.springframework.http.ResponseEntity
 import org.springframework.http.converter.HttpMessageNotReadableException
@@ -17,6 +19,8 @@ import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.RestControllerAdvice
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException
 import org.springframework.web.servlet.resource.NoResourceFoundException
+import java.sql.SQLException
+import java.sql.SQLTransientConnectionException
 import java.time.Instant
 
 @RestControllerAdvice
@@ -94,16 +98,48 @@ class GlobalExceptionHandler {
         CannotCreateTransactionException::class,
         TransactionTimedOutException::class,
         CannotAcquireLockException::class,
+        PessimisticLockingFailureException::class,
     )
     fun dependencyUnavailable(ex: Exception, req: HttpServletRequest): ResponseEntity<ApiError> {
         log.warn("Database unavailable on ${req.requestURI}: ${ex.javaClass.simpleName}: ${ex.message}")
         return build(503, "SERVICE_UNAVAILABLE", "Сервис временно недоступен, повторите позже", req)
     }
 
+    /**
+     * Общее отображение ошибок Spring Data. Ошибка, вызванная состоянием БД, даёт 503,
+     * остальные остаются внутренними (500).
+     */
+    @ExceptionHandler(DataAccessException::class)
+    fun dataAccess(ex: DataAccessException, req: HttpServletRequest): ResponseEntity<ApiError> {
+        if (isAvailabilityProblem(ex)) return dependencyUnavailable(ex, req)
+        log.error("Data access error on ${req.requestURI}", ex)
+        return build(500, "INTERNAL_ERROR", "Внутренняя ошибка сервера", req)
+    }
+
     @ExceptionHandler(Exception::class)
     fun unexpected(ex: Exception, req: HttpServletRequest): ResponseEntity<ApiError> {
         log.error("Unexpected error on ${req.requestURI}", ex)
         return build(500, "INTERNAL_ERROR", "Внутренняя ошибка сервера", req)
+    }
+
+    /**
+     * Ищем признак недоступности в цепочке причин: исчерпан пул (SQLTransientConnectionException)
+     * либо SQLState из списка состояний недоступности.
+     */
+    private fun isAvailabilityProblem(ex: Throwable): Boolean =
+        generateSequence(ex) { it.cause }.any { cause ->
+            cause is SQLTransientConnectionException ||
+                (cause is SQLException && cause.sqlState in AVAILABILITY_SQL_STATES)
+        }
+
+    companion object {
+        private val AVAILABILITY_SQL_STATES = setOf(
+            "08001", "08003", "08004", "08006", "08007", // сбои соединения
+            "53300",                                     // слишком много соединений
+            "55P03",                                     // lock_not_available: таймаут блокировки
+            "57014",                                     // query_canceled: отмена по таймауту запроса
+            "57P01",                                     // администратор остановил сервер
+        )
     }
 
     private fun build(
