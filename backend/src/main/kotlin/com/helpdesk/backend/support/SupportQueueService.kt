@@ -11,9 +11,12 @@ import com.helpdesk.backend.ticket.TicketStatus
 import com.helpdesk.backend.ticket.TicketSummary
 import com.helpdesk.backend.ticket.toSummary
 import com.helpdesk.backend.user.User
+import jakarta.persistence.criteria.CriteriaBuilder
+import jakarta.persistence.criteria.Expression
 import jakarta.persistence.criteria.Predicate
 import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Pageable
+import org.springframework.data.domain.Sort
 import org.springframework.data.jpa.domain.Specification
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
