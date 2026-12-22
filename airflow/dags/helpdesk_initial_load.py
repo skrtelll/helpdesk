@@ -239,18 +239,17 @@ with DAG(
                 lower = previous[0] - timedelta(days=1) if previous and not full_reload else None
                 window = lower
 
-                dimensions = None
-                load_table(source, target, USERS, "dim_user", USER_COLUMNS, "user_id", dimensions)
+                load_table(source, target, USERS, "dim_user", USER_COLUMNS, "user_id", window)
                 load_table(
                     source, target, USERS, "dim_support_agent", USER_COLUMNS,
-                    "user_id", dimensions, condition="role IN ('SUPPORT', 'ADMIN')",
+                    "user_id", window, condition="role IN ('SUPPORT', 'ADMIN')",
                 )
                 load_table(
                     source, target,
                     "SELECT id::text, code, name, active, created_at, updated_at FROM public.categories",
                     "dim_category",
                     "category_id, code, name, active, source_created_at, source_updated_at",
-                    "category_id", dimensions,
+                    "category_id", window,
                 )
                 load_tickets(source, target, window)
                 load_table(
