@@ -15,12 +15,3 @@ export function TicketDetailPage() {
   const id = useParams<{ id: string }>()?.id;
   return <Protected>{id ? <TicketDetailContent id={id} /> : <PageContainer><LoadingState /></PageContainer>}</Protected>;
 }
-
-export function TicketDetailPage() {
-  const id = useParams<{ id: string }>()?.id;
-  return (
-    <Protected>
-      {id ? <TicketDetailContent id={id} /> : <PageContainer><LoadingState /></PageContainer>}
-    </Protected>
-  );
-}
