@@ -24,7 +24,6 @@ jobs:
       backend: ${{ steps.filter.outputs.backend }}
       frontend: ${{ steps.filter.outputs.frontend }}
       airflow: ${{ steps.filter.outputs.airflow }}
-      backup: ${{ steps.filter.outputs.backup }}
       compose: ${{ steps.filter.outputs.compose }}
       e2e: ${{ steps.filter.outputs.e2e }}
     steps:
@@ -41,9 +40,6 @@ jobs:
               - '.github/workflows/**'
             airflow:
               - 'airflow/**'
-              - '.github/workflows/**'
-            backup:
-              - 'backup/**'
               - '.github/workflows/**'
             e2e:
               - 'backend/**'
@@ -156,22 +152,6 @@ jobs:
           raise SystemExit(1 if bag.import_errors else 0)
           PY
 
-  backup-image:
-    needs: changes
-    if: needs.changes.outputs.backup == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: ShellCheck
-        run: shellcheck backup/backup.sh
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
-        with:
-          context: backup
-          push: false
-          cache-from: type=gha,scope=backup
-          cache-to: type=gha,scope=backup,mode=max
-
   e2e-smoke:
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
@@ -223,7 +203,6 @@ jobs:
         backend-image,
         frontend-image,
         airflow-image,
-        backup-image,
         e2e-smoke,
         compose-validate,
       ]
