@@ -188,7 +188,7 @@ jobs:
       - name: Smoke test
         run: |
           mkdir -p loadtest/results && chmod 777 loadtest/results
-          $COMPOSE run --rm k6 run /scripts/smoke.js
+          sh loadtest/run-smoke.sh
       - name: Stack logs
         if: failure()
         run: $COMPOSE logs --no-color --tail=300
