@@ -71,7 +71,7 @@ jobs:
       - name: Load config
         run: |
           set -a; . deploy/prod.env; set +a
-          for name in DB_HOST DB_NAME DB_USER DB_PORT ETL_DB_USER AIRFLOW_DB_HOST AIRFLOW_DB_NAME AIRFLOW_DB_USER DEPLOY_DIR; do
+          for name in DB_HOST DB_NAME DB_USER DB_PORT ANALYTICS_DB_NAME ETL_DB_USER AIRFLOW_DB_HOST AIRFLOW_DB_NAME AIRFLOW_DB_USER DEPLOY_DIR; do
             value="${!name}"
             if [ -z "$value" ] || [ "$value" = "CHANGE_ME" ]; then
               echo "::error file=deploy/prod.env::$name не задан"
@@ -168,9 +168,18 @@ jobs:
           printf '%s' "$GHCR_PULL_TOKEN" | \
             ssh deploy "docker login ghcr.io -u '${{ github.repository_owner }}' --password-stdin"
 
-      - name: Pull and restart
+      - name: Pull images
+        run: ssh deploy "cd '$DEPLOY_DIR' && $COMPOSE --profile airflow --profile migrate pull"
+
+      - name: Stop DAG execution and migrate analytics
+        shell: bash
         run: |
-          ssh deploy "cd '$DEPLOY_DIR' && $COMPOSE pull && $COMPOSE up -d --remove-orphans --wait --wait-timeout 300"
+          bash deploy/analytics.sh > analytics.sql
+          ssh deploy "cd '$DEPLOY_DIR' && $COMPOSE stop airflow-scheduler airflow-worker && $COMPOSE run --rm -T --no-deps analytics-migrate" < analytics.sql
+
+      - name: Start services
+        run: |
+          ssh deploy "cd '$DEPLOY_DIR' && $COMPOSE up -d --remove-orphans --wait --wait-timeout 300"
 
       - name: Show status
         if: always()

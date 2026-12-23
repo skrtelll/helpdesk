@@ -45,6 +45,18 @@ services:
   airflow-worker:
     <<: *airflow-prod
 
+  analytics-migrate:
+    profiles: [migrate]
+    image: postgres:16-alpine
+    networks: [pg]
+    environment:
+      PGHOST: ${DB_HOST:?DB_HOST is required}
+      PGPORT: ${DB_PORT:-5432}
+      PGDATABASE: ${ANALYTICS_DB_NAME:-helpdesk_analytics}
+      PGUSER: ${ETL_DB_USER:-helpdesk_etl}
+      PGPASSWORD: ${ETL_DB_PASSWORD:-}
+    entrypoint: ["psql", "-X", "-w", "-v", "ON_ERROR_STOP=1"]
+
 networks:
   pg:
     external: true
