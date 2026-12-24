@@ -39,11 +39,15 @@ export function TicketHistory({ ticket, history, disabled }: { ticket: Ticket; h
         !history.data?.length ? <EmptyState description="История пока пуста" /> :
         <Timeline items={[...history.data].reverse().map((event) => {
           const detail = eventDetail(event, ticket);
-          return { children: <>
-            <Typography.Text strong>{EVENT_LABEL[event.eventType] ?? event.eventType}</Typography.Text>
-            {detail && <div>{detail}</div>}
-            <Typography.Text type="secondary">{event.changedBy?.displayName ?? "Система"} · {formatDate(event.createdAt)}</Typography.Text>
-          </> };
+          return { children: <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 4, minWidth: 0 }}>
+            <Typography.Text strong style={{ display: "block", whiteSpace: "normal", overflowWrap: "anywhere" }}>
+              {EVENT_LABEL[event.eventType] ?? event.eventType}
+            </Typography.Text>
+            {detail && <div style={{ maxWidth: "100%", whiteSpace: "normal", overflowWrap: "anywhere", lineHeight: 1.5 }}>{detail}</div>}
+            <Typography.Text type="secondary" style={{ display: "block", maxWidth: "100%", whiteSpace: "normal", overflowWrap: "anywhere", lineHeight: 1.5 }}>
+              {event.changedBy?.displayName ?? "Система"} · {formatDate(event.createdAt)}
+            </Typography.Text>
+          </div> };
         })} />}
     </Card>
   );
