@@ -4,6 +4,7 @@ export const ROUTES = {
   tickets: "/tickets",
   ticketNew: "/tickets/new",
   ticket: (id: string) => `/tickets/${id}`,
+  analytics: "/analytics",
   queue: "/support/queue",
   myTickets: "/support/my-tickets",
   supportTicket: (id: string) => `/support/tickets/${encodeURIComponent(id)}`,

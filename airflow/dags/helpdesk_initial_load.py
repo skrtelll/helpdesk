@@ -65,13 +65,13 @@ def load_dates(target, calendar):
 def load_tickets(source, target, window):
     extract(source, """
         SELECT id::text, author_id::text, assignee_id::text, category_id::text,
-               priority, status, created_at, updated_at, resolved_at, closed_at
+               priority, status, created_at, updated_at, resolved_at, closed_at, number
         FROM public.tickets
     """, "updated_at", window)
     while rows := source.fetchmany(1000):
         facts = []
         calendar = set()
-        for ticket_id, author, assignee, category, priority, status, created, updated, resolved, closed in rows:
+        for ticket_id, author, assignee, category, priority, status, created, updated, resolved, closed, number in rows:
             dates = [
                 timestamp.astimezone(timezone.utc).date() if timestamp else None
                 for timestamp in (created, resolved, closed)
@@ -80,7 +80,7 @@ def load_tickets(source, target, window):
             duration = int((resolved - created).total_seconds()) if resolved else None
             facts.append((
                 ticket_id, author, assignee, category, *map(date_key, dates),
-                priority, status, duration, created, updated, resolved, closed,
+                priority, status, duration, created, updated, resolved, closed, number,
             ))
 
         load_dates(target, calendar)
@@ -88,7 +88,7 @@ def load_tickets(source, target, window):
             target, "fact_tickets",
             "ticket_id, author_id, assignee_id, category_id, created_date_id, "
             "resolved_date_id, closed_date_id, priority, status, resolution_time_seconds, "
-            "source_created_at, source_updated_at, resolved_at, closed_at",
+            "source_created_at, source_updated_at, resolved_at, closed_at, ticket_number",
             "ticket_id", facts,
         )
 
@@ -251,7 +251,9 @@ with DAG(
                     "category_id, code, name, active, source_created_at, source_updated_at",
                     "category_id", window,
                 )
-                load_tickets(source, target, window)
+                target.execute("SELECT EXISTS (SELECT FROM analytics.fact_tickets WHERE ticket_number IS NULL)")
+                ticket_window = None if target.fetchone()[0] else window
+                load_tickets(source, target, ticket_window)
                 load_table(
                     source, target,
                     "SELECT id::text, ticket_id::text, author_id::text, internal, created_at "
