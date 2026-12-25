@@ -172,4 +172,20 @@ class ApiIT {
         mvc.perform(get("/api/v1/tickets"))
             .andExpect(status().isUnauthorized())
     }
+    @Test
+    fun analyticsRequiresAnalystAndKeepsTicketWritesRestricted() {
+        val path = "/api/v1/analytics/overview?from=2026-01-01&to=2026-01-02"
+        mvc.perform(get(path)).andExpect(status().isUnauthorized())
+        for (role in listOf(Role.USER, Role.SUPPORT, Role.ADMIN)) {
+            mvc.perform(get(path).header("Authorization", bearer(newUser(role))))
+                .andExpect(status().isForbidden())
+        }
+        val analyst = bearer(newUser(Role.ANALYST))
+        mvc.perform(get(path).header("Authorization", analyst))
+            .andExpect(status().isServiceUnavailable())
+        mvc.perform(post("/api/v1/tickets").header("Authorization", analyst)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("""{"title":"VPN","description":"No access"}"""))
+            .andExpect(status().isForbidden())
+    }
 }

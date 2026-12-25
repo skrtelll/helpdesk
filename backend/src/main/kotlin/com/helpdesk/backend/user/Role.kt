@@ -4,7 +4,8 @@ package com.helpdesk.backend.user
 enum class Role {
     USER,
     SUPPORT,
-    ADMIN;
+    ADMIN,
+    ANALYST;
 
     fun isStaff(): Boolean = this == SUPPORT || this == ADMIN
 }
