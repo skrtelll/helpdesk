@@ -55,6 +55,9 @@ services:
       DB_USER: ${DB_USER:-helpdesk}
       DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      ANALYTICS_JDBC_URL: ${ANALYTICS_JDBC_URL:-}
+      ANALYTICS_READ_USER: ${ANALYTICS_READ_USER:-}
+      ANALYTICS_READ_PASSWORD: ${ANALYTICS_READ_PASSWORD:-}
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health || exit 1"]
       interval: 15s

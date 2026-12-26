@@ -71,7 +71,7 @@ jobs:
       - name: Load config
         run: |
           set -a; . deploy/prod.env; set +a
-          for name in DB_HOST DB_NAME DB_USER DB_PORT ANALYTICS_DB_NAME ETL_DB_USER AIRFLOW_DB_HOST AIRFLOW_DB_NAME AIRFLOW_DB_USER DEPLOY_DIR; do
+          for name in DB_HOST DB_NAME DB_USER DB_PORT ANALYTICS_DB_NAME ETL_DB_USER ANALYTICS_JDBC_URL ANALYTICS_READ_USER AIRFLOW_DB_HOST AIRFLOW_DB_NAME AIRFLOW_DB_USER DEPLOY_DIR; do
             value="${!name}"
             if [ -z "$value" ] || [ "$value" = "CHANGE_ME" ]; then
               echo "::error file=deploy/prod.env::$name не задан"
@@ -106,6 +106,7 @@ jobs:
       - name: Render .env
         env:
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          ANALYTICS_READ_PASSWORD: ${{ secrets.ANALYTICS_READ_PASSWORD }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
           ETL_DB_PASSWORD: ${{ secrets.ETL_DB_PASSWORD }}
           AIRFLOW_DB_PASSWORD: ${{ secrets.AIRFLOW_DB_PASSWORD }}
@@ -130,7 +131,7 @@ jobs:
           done
           {
             grep -Ev '^[[:space:]]*(#|$)' deploy/prod.env
-            for name in DB_PASSWORD JWT_SECRET ETL_DB_PASSWORD \
+            for name in DB_PASSWORD ANALYTICS_READ_PASSWORD JWT_SECRET ETL_DB_PASSWORD \
                         AIRFLOW_DB_PASSWORD AIRFLOW_ADMIN_PASSWORD AIRFLOW_FERNET_KEY AIRFLOW_SECRET_KEY; do
               value="${!name}"
               if [ -z "$value" ]; then echo "::error::$name не задан" >&2; exit 1; fi
