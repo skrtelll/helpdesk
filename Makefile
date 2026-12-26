@@ -65,7 +65,7 @@ test: ## тесты backend в контейнере JDK 21 (Testcontainers)
 test-e2e: env ## smoke-тест изолированного стека (k6)
 	@mkdir -p loadtest/results && chmod 777 loadtest/results
 	$(COMPOSE_TEST) up -d --build --wait --wait-timeout 300
-	$(COMPOSE_TEST) run --rm k6 run /scripts/smoke.js; rc=$$?; $(COMPOSE_TEST) --profile k6 down -v; exit $$rc
+	COMPOSE="$(COMPOSE_TEST)" sh loadtest/run-smoke.sh; rc=$$?; $(COMPOSE_TEST) --profile k6 down -v; exit $$rc
 
 loadtest: env ## нагрузочный тест: make loadtest VUS=50 DURATION=5m API_PREFIX=/api/v1
 	@mkdir -p loadtest/results && chmod 777 loadtest/results

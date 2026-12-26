@@ -66,7 +66,8 @@ class PipelineTest(unittest.TestCase):
                 VALUES ('user@example.test', 'fixture', 'User', 'USER'),
                        ('a@example.test', 'fixture', 'Agent A', 'SUPPORT'),
                        ('b@example.test', 'fixture', 'Agent B', 'SUPPORT'),
-                       ('idle@example.test', 'fixture', 'Idle Agent', 'SUPPORT');
+                       ('idle@example.test', 'fixture', 'Idle Agent', 'SUPPORT'),
+                       ('analyst@example.test', 'fixture', 'Analyst', 'ANALYST');
 
                 INSERT INTO tickets (author_id, assignee_id, category_id, title, description,
                                      status, created_at, resolved_at, closed_at)
@@ -101,6 +102,12 @@ class PipelineTest(unittest.TestCase):
                 "PostgresHook": hook, "get_current_context": lambda: context,
             }):
                 load()
+                self.assertEqual(sql(target, "SELECT role FROM analytics.dim_user WHERE display_name = 'Analyst'"), [("ANALYST",)])
+                self.assertEqual(sql(target, "SELECT ticket_number FROM analytics.fact_tickets"), sql(source, "SELECT number FROM public.tickets"))
+                sql(target, "UPDATE analytics.fact_tickets SET ticket_number = NULL")
+                sql(source, "UPDATE public.tickets SET updated_at = '2026-01-02 12:00+00'")
+                load()
+                self.assertEqual(sql(target, "SELECT ticket_number FROM analytics.fact_tickets"), sql(source, "SELECT number FROM public.tickets"))
                 check_freshness()
                 self.assertEqual(sql(target, """
                     SELECT tickets_created, tickets_resolved, tickets_closed,

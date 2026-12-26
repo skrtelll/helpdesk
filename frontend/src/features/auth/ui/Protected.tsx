@@ -17,10 +17,11 @@ interface NavItem {
 }
 
 const NAV: NavItem[] = [
+  { href: ROUTES.analytics, label: "Аналитика", roles: ["ANALYST"] },
   { href: ROUTES.queue, label: "Очередь", roles: ["SUPPORT", "ADMIN"] },
   { href: ROUTES.myTickets, label: "Мои в работе", roles: ["SUPPORT", "ADMIN"] },
-  { href: ROUTES.tickets, label: "Заявки" },
-  { href: ROUTES.ticketNew, label: "Новая заявка" },
+  { href: ROUTES.tickets, label: "Заявки", roles: ["USER", "SUPPORT", "ADMIN"] },
+  { href: ROUTES.ticketNew, label: "Новая заявка", roles: ["USER", "SUPPORT", "ADMIN"] },
   { href: ROUTES.adminUsers, label: "Пользователи", roles: ["ADMIN"] },
   { href: ROUTES.adminCategories, label: "Категории", roles: ["ADMIN"] },
 ];
@@ -32,7 +33,8 @@ export function Protected({ roles, children }: { roles?: UserRole[]; children: R
 
   useEffect(() => {
     if (!loading && !error && !user) router.replace(ROUTES.login);
-  }, [loading, error, user, router]);
+    if (!roles && user?.role === "ANALYST") router.replace(ROUTES.analytics);
+  }, [loading, error, user, router, roles]);
 
   // logout закрывает локальную сессию синхронно; старый ответ не перенаправляет новый вход.
   function onLogout() {
@@ -43,7 +45,7 @@ export function Protected({ roles, children }: { roles?: UserRole[]; children: R
 
   if (loading) return <PageContainer><LoadingState /></PageContainer>;
   if (error) return <PageContainer><ErrorState error={error} onRetry={reload} /><Button onClick={onLogout}>Выйти</Button></PageContainer>;
-  if (!user) return null;
+  if (!user || (!roles && user.role === "ANALYST")) return null;
 
   const items = NAV.filter((n) => !n.roles || n.roles.includes(user.role)).map((n) => ({
     key: n.href,

@@ -32,10 +32,9 @@ Airflow 3 с CeleryExecutor. Все сервисы находятся в compose
 | conn_id | БД | Права |
 |---|---|---|
 | `helpdesk_operational` | `DB_NAME` (`helpdesk`) | чтение схемы `public` |
-| `helpdesk_analytics` | `ANALYTICS_DB_NAME` (`helpdesk`) | запись в схему `analytics` |
+| `helpdesk_analytics` | `ANALYTICS_DB_NAME` (`helpdesk_analytics`) | запись в схему `analytics` |
 
-Сейчас обе указывают на одну БД, но DAG'и должны использовать их по назначению.
-Тогда вынос аналитики в отдельную БД сведётся к смене `ANALYTICS_DB_NAME`.
+В production подключения ведут в разные базы одного кластера.
 
 В DAG'е:
 
@@ -88,7 +87,7 @@ make airflow-down   # остановить только Airflow
    REVOKE CONNECT, TEMPORARY ON DATABASE airflow FROM PUBLIC;
    ```
 
-2. Роль ETL в БД `helpdesk`. Читает `public`, владеет схемой `analytics`:
+2. Роль ETL читает `helpdesk.public` и владеет отдельной БД `helpdesk_analytics`:
 
    ```sql
    CREATE ROLE helpdesk_etl LOGIN PASSWORD '...';
@@ -99,17 +98,21 @@ make airflow-down   # остановить только Airflow
    ALTER DEFAULT PRIVILEGES FOR ROLE helpdesk_user IN SCHEMA public
      GRANT SELECT ON TABLES TO helpdesk_etl;
 
-   CREATE SCHEMA IF NOT EXISTS analytics AUTHORIZATION helpdesk_etl;
+   CREATE DATABASE helpdesk_analytics OWNER helpdesk_etl;
+   REVOKE CONNECT, TEMPORARY ON DATABASE helpdesk_analytics FROM PUBLIC;
+   GRANT CONNECT ON DATABASE helpdesk_analytics TO helpdesk_user, helpdesk_readonly;
    GRANT helpdesk_etl TO helpdesk_user;
+   \c helpdesk_analytics
+   CREATE SCHEMA IF NOT EXISTS analytics AUTHORIZATION helpdesk_etl;
    GRANT USAGE ON SCHEMA analytics TO helpdesk_readonly;
    ALTER DEFAULT PRIVILEGES FOR ROLE helpdesk_etl IN SCHEMA analytics
      GRANT SELECT ON TABLES TO helpdesk_readonly;
    ```
 
    Схемой `analytics` владеет `helpdesk_etl`, поэтому DDL аналитики (таблицы фактов,
-   измерений, витрины) выполняют DAG'и или дата-инженер под этой ролью, а не Flyway
-   backend'а. `helpdesk_user` состоит в роли `helpdesk_etl`, чтобы бэкап под ним
-   дампил и восстанавливал `analytics` целиком.
+   измерений, витрины) применяет deploy.yml под этой ролью до запуска DAG. Для существующих таблиц
+   выдайте `GRANT SELECT ON ALL TABLES IN SCHEMA analytics TO helpdesk_readonly;`.
+   Членство `helpdesk_user` в роли `helpdesk_etl` позволяет восстановить владельцев объектов при [восстановлении](backups.md).
 
 3. Пароли `airflow_user` и `helpdesk_etl` состоят только из `[A-Za-z0-9_-]`
    (`openssl rand -hex 24`): они подставляются в URL подключения и JSON. Деплой это проверяет.

@@ -43,6 +43,9 @@ class SecurityConfig(
                 "/api/v1/auth/login",
                 "/api/v1/auth/refresh",
             ).permitAll()
+            auth.requestMatchers("/api/v1/analytics/**").hasRole("ANALYST")
+            auth.requestMatchers("/api/v1/tickets", "/api/v1/tickets/**", "/api/v1/categories/**")
+                .hasAnyRole("USER", "SUPPORT", "ADMIN")
             auth.requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
             auth.requestMatchers("/api/v1/support/**").hasAnyRole("SUPPORT", "ADMIN")
             auth.requestMatchers("/api/v1/statistics/**").hasAnyRole("SUPPORT", "ADMIN")
