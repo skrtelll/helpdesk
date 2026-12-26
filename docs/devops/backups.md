@@ -1,92 +1,116 @@
-# Бэкапы PostgreSQL
+# Резервное копирование PostgreSQL в Databasus
 
-Сервис `db-backup` (только на сервере, `docker-compose.prod.yml`) раз в
-`BACKUP_INTERVAL_HOURS` часов (по умолчанию 24) снимает `pg_dump` БД `helpdesk` и
-загружает дамп в MinIO. Дампы старше `BACKUP_RETENTION_DAYS` дней (по умолчанию 14) удаляются.
+Databasus работает отдельно от Compose-проекта HelpDesk. Он подключается к
+`main_postgres:5432` через сеть `pg`. Настройки хранилища, расписания и уведомлений
+управляются в Databasus. Для резервного копирования в GitHub Actions секреты не нужны.
 
-| Что | Значение |
-|---|---|
-| Образ | `ghcr.io/skrtelll/helpdesk-backup`: `alpine` + `postgresql16-client` + `rclone` |
-| Формат | `pg_dump -Fc` (custom, сжатый, восстанавливается через `pg_restore`) |
-| Куда | `s3://helpdesk-backups/helpdesk/helpdesk_<UTC-время>.dump` |
-| Роль | `helpdesk_user`, владелец БД |
-| Сети | `pg` (PostgreSQL), `s3` (MinIO) |
+| База | Что восстанавливаем | Наблюдаемое время ежедневной копии по журналу Databasus |
+|---|---|---|
+| `helpdesk` | Заявки, пользователи, комментарии, история и версии Flyway | 01:35 |
+| `helpdesk_analytics` | Схема `analytics`, факты, витрины и контрольные точки ETL | 01:40 |
 
-В дамп БД `helpdesk` входят обе схемы: `public` и `analytics`. Метабаза Airflow
-не бэкапится: в ней только история запусков, DAG'и лежат в git.
+Метабаза Airflow обслуживается отдельно. Два запуска не образуют единый снимок.
+Для согласованной пары остановите запись в обе базы, дождитесь завершения ETL
+и запустите обе копии вручную.
 
-## Контроль
+## Настройка и контроль
 
-- Первый бэкап снимается сразу при старте контейнера, следующие — через заданный интервал.
-- После успешного бэкапа контейнер отмечает время. Если с последнего успеха прошло
-  больше интервала плюс час, healthcheck переводит контейнер в `unhealthy`.
-- В логах есть строки `backup ok: helpdesk 12M` или `backup failed: ...`. По `backup failed`
-  срабатывает алерт Loki (см. [мониторинг](monitoring.md)).
+1. В Databasus проверьте два подключения PostgreSQL 16 по именам баз из таблицы.
+   При переносе создайте недостающие подключения. Проверьте доступ к данным всех схем
+   и последовательностям, включая новые объекты после миграций.
+2. Для каждой базы включите ежедневный логический бэкап. Целевой срок хранения
+   по прежней политике — 14 дней. Сверьте его с фактическим значением в Databasus.
+   На текущем сервере файлы есть в локальном хранилище `/databasus-data/backups`
+   внутри контейнера. Для защиты от потери хоста храните ещё одну копию вне сервера.
+3. Подключите уведомления об ошибках для обеих баз. Проверяйте время последнего
+   успеха, размер копии и свободное место. Если копия старше 25 часов, проверьте
+   расписание, доступ к PostgreSQL, хранилище и журнал задания.
+4. Для ручной проверки откройте нужную базу в Databasus, запустите резервное
+   копирование и дождитесь успешной записи в истории. Повторите для второй базы.
+   После изменения настроек выполните пробное восстановление.
 
-## Подготовка MinIO (один раз)
+## Переход при следующем релизе
 
-Отдельный пользователь с доступом только к своему бакету:
+До релиза убедитесь, что для обеих баз есть свежие читаемые архивы Databasus.
+При штатном деплое `docker compose up -d --remove-orphans` удалит старый контейнер
+`helpdesk-db-backup-1` в проекте `helpdesk`. Databasus продолжит работать отдельно.
+Старые архивы в MinIO сохранятся. После отключения прежней очистки проверьте срок
+их хранения в MinIO. После проверки следующей пары копий удалите неиспользуемые
+секреты `S3_ACCESS_KEY`, `S3_SECRET_KEY` из GitHub и отзовите выделенные ключи,
+если они больше нигде не используются. Синхронизируйте [правила мониторинга](monitoring.md)
+на сервере, включая удаление старого правила Loki `HelpdeskBackupFailed`.
+
+## Восстановление двух баз
+
+Выберите два успешных запуска за один период. Скачайте из Databasus архивы
+PostgreSQL custom format на защищённый сервер с Docker и сетью `pg`.
+Для зашифрованных копий предварительно получите расшифрованный архив.
+В Bash задайте пути к обоим файлам и проверьте оглавления.
 
 ```bash
-mc mb <alias>/helpdesk-backups
+set -e
+app=/secure/helpdesk.dump
+etl=/secure/helpdesk_analytics.dump
+docker run --rm -i postgres:16-alpine pg_restore -l < "$app" | grep 'TABLE DATA public tickets '
+docker run --rm -i postgres:16-alpine pg_restore -l < "$etl" | grep 'TABLE DATA analytics fact_tickets '
+```
 
-cat > helpdesk-backup-policy.json <<'EOF'
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": ["arn:aws:s3:::helpdesk-backups"]},
-    {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], "Resource": ["arn:aws:s3:::helpdesk-backups/*"]}
-  ]
+Администратор PostgreSQL создаёт **пустые** проверочные базы в том же кластере.
+Роли и членство должны существовать заранее (см. [Airflow](airflow.md)).
+
+```sql
+CREATE DATABASE helpdesk_check OWNER helpdesk_user;
+CREATE DATABASE helpdesk_analytics_check OWNER helpdesk_etl;
+REVOKE CONNECT, TEMPORARY ON DATABASE helpdesk_check FROM PUBLIC;
+REVOKE CONNECT, TEMPORARY ON DATABASE helpdesk_analytics_check FROM PUBLIC;
+GRANT CONNECT ON DATABASE helpdesk_analytics_check TO helpdesk_user;
+```
+
+Восстановите оба архива с сохранением владельцев и прав. При ошибке остановитесь,
+устраните причину и повторите на чистых базах.
+
+```bash
+read -rsp 'Пароль helpdesk_user: ' PGPASSWORD
+export PGPASSWORD
+pgclient() {
+  docker run --rm -i --network pg -e PGPASSWORD -e PGHOST=main_postgres \
+    -e PGUSER=helpdesk_user postgres:16-alpine "$@"
 }
-EOF
-
-mc admin user add <alias> helpdesk-backup <secret-key>
-mc admin policy create <alias> helpdesk-backup helpdesk-backup-policy.json
-mc admin policy attach <alias> helpdesk-backup --user helpdesk-backup
+pgclient pg_restore -1 -d helpdesk_check < "$app"
+pgclient pg_restore -1 -d helpdesk_analytics_check < "$etl"
+pgclient psql -v ON_ERROR_STOP=1 -d helpdesk_check -c 'SELECT count(*) FROM public.tickets'
+pgclient psql -v ON_ERROR_STOP=1 -d helpdesk_analytics_check \
+  -c 'SELECT count(*) FROM analytics.fact_tickets' -c 'TABLE analytics.etl_watermark'
+unset PGPASSWORD
 ```
 
-Бакет создаётся заранее: у сервиса нет права `CreateBucket`.
+Сверьте объёмы и даты с ожидаемыми на момент копирования. Если контрольная точка
+ETL опережает восстановленный источник, выберите более ранний аналитический дамп
+и повторите [проверки аналитики](../../analytics/README.md) после загрузки.
 
-- `S3_ENDPOINT` в `deploy/prod.env`: адрес MinIO в сети `s3` (`http://<контейнер>:9000`).
-- Секреты GitHub: `S3_ACCESS_KEY` (`helpdesk-backup`) и `S3_SECRET_KEY`.
+### Переключение production
 
-## Бэкап вручную
-
-```bash
-cd /opt/helpdesk
-docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm db-backup once
-```
-
-## Восстановление
-
-1. Скачать дамп:
-
-   ```bash
-   mc ls <alias>/helpdesk-backups/helpdesk/
-   mc cp <alias>/helpdesk-backups/helpdesk/helpdesk_<время>.dump /tmp/
-   ```
-
-2. Проверить дамп, восстановив его в отдельную БД:
-
-   ```bash
-   docker run --rm --network pg -v /tmp:/backup -e PGPASSWORD postgres:16-alpine \
-     sh -c 'createdb -h main_postgres -U helpdesk_user helpdesk_restore_check &&
-            pg_restore -h main_postgres -U helpdesk_user -d helpdesk_restore_check --no-owner /backup/helpdesk_<время>.dump'
-   ```
-
-3. Восстановить рабочую БД. Сначала остановить backend и Airflow, чтобы никто не писал в БД:
+1. Сохраните текущие базы для отката. На сервере остановите запись. В Databasus временно приостановите расписания обеих баз и дождитесь завершения активных копий.
 
    ```bash
    cd /opt/helpdesk
-   docker compose -f docker-compose.yml -f docker-compose.prod.yml stop backend airflow-worker airflow-scheduler
-   docker run --rm --network pg -v /tmp:/backup -e PGPASSWORD postgres:16-alpine \
-     pg_restore -h main_postgres -U helpdesk_user -d helpdesk --clean --if-exists /backup/helpdesk_<время>.dump
-   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --wait
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml stop airflow-scheduler airflow-worker backend
    ```
 
-`PGPASSWORD` берётся из окружения: перед командой выполнить `export PGPASSWORD=...`
-(пароль `helpdesk_user`).
+2. Проверьте отсутствие подключений к четырём базам и конфликтов имён.
+   Из базы `postgres` администратор переключает обе базы одной транзакцией.
 
-Схемой `analytics` владеет `helpdesk_etl`. `helpdesk_user` состоит в этой роли
-(`GRANT helpdesk_etl TO helpdesk_user`, см. [Airflow](airflow.md)), поэтому и дамп,
-и восстановление под ним проходят целиком.
+   ```sql
+   BEGIN;
+   ALTER DATABASE helpdesk RENAME TO helpdesk_old;
+   ALTER DATABASE helpdesk_analytics RENAME TO helpdesk_analytics_old;
+   ALTER DATABASE helpdesk_check RENAME TO helpdesk;
+   ALTER DATABASE helpdesk_analytics_check RENAME TO helpdesk_analytics;
+   COMMIT;
+   ```
+
+3. Восстановите права уровня БД по [README](../../README.md) и [Airflow](airflow.md),
+   включая ограничения для PUBLIC. Запустите deploy.yml совместимой версии.
+   Проверьте healthcheck, открытие заявки, успешный ETL, проверки качества. Возобновите оба расписания Databasus и проверьте свежие копии обеих БД. До приёмки ограничьте запись. Для отката остановите те же сервисы,
+   переименуйте восстановленные базы в свободные имена и верните прежние имена
+   обеим базам `*_old`. После приёмки удалите временные копии согласно политике хранения.

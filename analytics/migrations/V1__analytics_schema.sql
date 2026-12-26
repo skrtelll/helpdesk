@@ -1,4 +1,4 @@
-CREATE SCHEMA analytics;
+CREATE SCHEMA IF NOT EXISTS analytics;
 
 CREATE TABLE analytics.dim_date (
     date_id       INTEGER PRIMARY KEY, -- YYYYMMDD; 0 is reserved for unknown dates

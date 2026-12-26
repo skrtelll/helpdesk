@@ -24,7 +24,6 @@ jobs:
       backend: ${{ steps.filter.outputs.backend }}
       frontend: ${{ steps.filter.outputs.frontend }}
       airflow: ${{ steps.filter.outputs.airflow }}
-      backup: ${{ steps.filter.outputs.backup }}
       compose: ${{ steps.filter.outputs.compose }}
       e2e: ${{ steps.filter.outputs.e2e }}
     steps:
@@ -42,10 +41,9 @@ jobs:
             airflow:
               - 'airflow/**'
               - '.github/workflows/**'
-            backup:
-              - 'backup/**'
-              - '.github/workflows/**'
             e2e:
+              - 'analytics/migrations/**'
+              - 'deploy/analytics.sh'
               - 'backend/**'
               - 'frontend/**'
               - 'loadtest/**'
@@ -112,6 +110,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm test
+        working-directory: frontend
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
@@ -147,22 +154,6 @@ jobs:
           raise SystemExit(1 if bag.import_errors else 0)
           PY
 
-  backup-image:
-    needs: changes
-    if: needs.changes.outputs.backup == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: ShellCheck
-        run: shellcheck backup/backup.sh
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
-        with:
-          context: backup
-          push: false
-          cache-from: type=gha,scope=backup
-          cache-to: type=gha,scope=backup,mode=max
-
   e2e-smoke:
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
@@ -176,10 +167,17 @@ jobs:
       - uses: actions/checkout@v4
       - name: Start test stack
         run: $COMPOSE up -d --build --wait --wait-timeout 300
+      - name: Check analytics migrations and repeat deployment
+        shell: bash
+        run: |
+          $COMPOSE exec -T postgres createdb -U helpdesk helpdesk_analytics
+          for pass in 1 2; do
+            bash deploy/analytics.sh | $COMPOSE exec -T postgres psql -X -U helpdesk -d helpdesk_analytics -v ON_ERROR_STOP=1
+          done
       - name: Smoke test
         run: |
           mkdir -p loadtest/results && chmod 777 loadtest/results
-          $COMPOSE run --rm k6 run /scripts/smoke.js
+          sh loadtest/run-smoke.sh
       - name: Stack logs
         if: failure()
         run: $COMPOSE logs --no-color --tail=300
@@ -204,7 +202,7 @@ jobs:
       - name: Validate prod stack
         run: |
           set -a; . deploy/prod.env; set +a
-          docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile airflow config -q
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile airflow --profile migrate config -q
 
   notify-failure:
     needs:
@@ -214,7 +212,6 @@ jobs:
         backend-image,
         frontend-image,
         airflow-image,
-        backup-image,
         e2e-smoke,
         compose-validate,
       ]
